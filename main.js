@@ -23,7 +23,7 @@ __export(main_exports, {
   default: () => CiceroPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/editor/highlight-extension.ts
 var import_state = require("@codemirror/state");
@@ -157,6 +157,269 @@ function dispatchHighlight(view, highlight, followRange) {
   view.dispatch({ effects });
 }
 
+// src/engine/local-server-engine.ts
+var import_obsidian = require("obsidian");
+
+// src/engine/local-voices.ts
+var LOCAL_VOICE_PREFIX = "local:";
+var LOCAL_SERVER_UNAVAILABLE_MESSAGE = "The local voice service is not running. Start it, or choose an Apple voice in Cicero settings.";
+var VOICE_LANGS = {
+  a: "en-US",
+  b: "en-GB",
+  e: "es-ES",
+  f: "fr-FR",
+  h: "hi-IN",
+  i: "it-IT",
+  j: "ja-JP",
+  p: "pt-BR",
+  z: "zh-CN"
+};
+function isLoopbackUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]");
+  } catch {
+    return false;
+  }
+}
+function toLocalVoiceInfo(id) {
+  const match = /^([a-z])[fm]_([a-z0-9]+)$/i.exec(id);
+  if (!match) return null;
+  const lang = VOICE_LANGS[match[1].toLowerCase()];
+  if (!lang) return null;
+  const name = match[2].charAt(0).toUpperCase() + match[2].slice(1);
+  return {
+    id: `${LOCAL_VOICE_PREFIX}${id}`,
+    name,
+    lang,
+    localService: true,
+    isDefault: false,
+    quality: "unknown",
+    source: "local-server"
+  };
+}
+
+// src/engine/local-server-engine.ts
+var LocalServerEngine = class {
+  id = "local-server";
+  capabilities = {
+    supportsPause: true,
+    supportsWordBoundary: false,
+    isLocalOnly: true
+  };
+  baseUrl;
+  voices = [];
+  listeners = /* @__PURE__ */ new Set();
+  cache = /* @__PURE__ */ new Map();
+  playback = null;
+  token = 0;
+  constructor(baseUrl) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+  setBaseUrl(baseUrl) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.cache.clear();
+  }
+  isAvailable() {
+    return isLoopbackUrl(this.baseUrl);
+  }
+  getVoices() {
+    return this.voices;
+  }
+  refreshVoices() {
+    void this.loadVoices();
+    return this.voices;
+  }
+  /** Fetches the voice list; listeners are told when it changes. */
+  async loadVoices() {
+    let next = [];
+    if (this.isAvailable()) {
+      try {
+        const response = await (0, import_obsidian.requestUrl)({ url: `${this.baseUrl}/v1/audio/voices`, throw: false });
+        const ids = (response.status === 200 ? response.json.voices : []) ?? [];
+        if (Array.isArray(ids)) {
+          next = ids.filter((id) => typeof id === "string").map(toLocalVoiceInfo).filter((v) => v !== null);
+        }
+      } catch {
+        next = [];
+      }
+    }
+    const changed = next.map((v) => v.id).join() !== this.voices.map((v) => v.id).join();
+    this.voices = next;
+    if (changed) {
+      for (const listener of this.listeners) listener(next);
+    }
+    return next;
+  }
+  speak(request, callbacks) {
+    this.stop();
+    const token = this.token;
+    const voice = this.voices.find((v) => v.id === request.voiceId);
+    if (!voice || !this.isAvailable()) {
+      callbacks.onError("no-local-voice", LOCAL_SERVER_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    this.fetchAudio(request.text, voice.id).then((buffer) => {
+      if (token !== this.token) return;
+      const url = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+      const audio = new Audio(url);
+      audio.preservesPitch = true;
+      audio.playbackRate = clampRate(request.rate);
+      this.playback = { audio, url };
+      audio.onplay = () => {
+        if (token === this.token) callbacks.onStart();
+      };
+      audio.onended = () => {
+        if (token !== this.token) return;
+        this.release();
+        callbacks.onEnd();
+      };
+      audio.onerror = () => {
+        if (token !== this.token) return;
+        this.release();
+        callbacks.onError("audio-error", "Could not play the local voice.");
+      };
+      void audio.play().catch(() => {
+        if (token === this.token) callbacks.onError("audio-error", "Could not play the local voice.");
+      });
+    }).catch(() => {
+      this.cache.delete(cacheKey(request.text, voice.id));
+      if (token === this.token) callbacks.onError("local-server-unavailable", LOCAL_SERVER_UNAVAILABLE_MESSAGE);
+    });
+  }
+  /** Starts generating the next sentence so it is ready when the current one ends. */
+  prefetch(request) {
+    if (this.voices.some((v) => v.id === request.voiceId)) {
+      void this.fetchAudio(request.text, request.voiceId).catch(() => {
+        this.cache.delete(cacheKey(request.text, request.voiceId));
+      });
+    }
+  }
+  pause() {
+    this.playback?.audio.pause();
+  }
+  resume() {
+    void this.playback?.audio.play();
+  }
+  stop() {
+    this.token += 1;
+    this.release();
+  }
+  onVoicesChanged(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  dispose() {
+    this.stop();
+    this.cache.clear();
+    this.listeners.clear();
+  }
+  fetchAudio(text, voiceId) {
+    const key = cacheKey(text, voiceId);
+    const cached = this.cache.get(key);
+    if (cached) return cached;
+    const pending = (0, import_obsidian.requestUrl)({
+      url: `${this.baseUrl}/v1/audio/speech`,
+      method: "POST",
+      contentType: "application/json",
+      body: JSON.stringify({ input: text, voice: voiceId.slice(LOCAL_VOICE_PREFIX.length), speed: 1 })
+    }).then((response) => response.arrayBuffer);
+    this.cache.set(key, pending);
+    while (this.cache.size > 8) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === void 0) break;
+      this.cache.delete(oldest);
+    }
+    return pending;
+  }
+  release() {
+    if (!this.playback) return;
+    const { audio, url } = this.playback;
+    this.playback = null;
+    audio.onplay = null;
+    audio.onended = null;
+    audio.onerror = null;
+    audio.pause();
+    URL.revokeObjectURL(url);
+  }
+};
+function cacheKey(text, voiceId) {
+  return `${voiceId}\0${text}`;
+}
+function clampRate(rate) {
+  if (!Number.isFinite(rate)) return 1;
+  return Math.max(0.5, Math.min(3, rate));
+}
+
+// src/engine/combined-engine.ts
+var CombinedEngine = class {
+  constructor(system, local) {
+    this.system = system;
+    this.local = local;
+    this.active = system;
+  }
+  id = "combined";
+  localEnabled = false;
+  active;
+  get capabilities() {
+    return this.system.capabilities;
+  }
+  setLocalEnabled(enabled) {
+    this.localEnabled = enabled;
+    if (!enabled && this.active === this.local) this.local.stop();
+    if (enabled) void this.local.loadVoices();
+  }
+  isAvailable() {
+    return this.system.isAvailable() || this.localEnabled && this.local.isAvailable();
+  }
+  getVoices() {
+    const local = this.localEnabled ? this.local.getVoices() : [];
+    return [...local, ...this.system.getVoices()];
+  }
+  refreshVoices() {
+    if (this.localEnabled) this.local.refreshVoices();
+    this.system.refreshVoices();
+    return this.getVoices();
+  }
+  speak(request, callbacks) {
+    const next = this.engineFor(request.voiceId);
+    if (next !== this.active) this.active.stop();
+    this.active = next;
+    next.speak(request, callbacks);
+  }
+  prefetch(request) {
+    this.engineFor(request.voiceId).prefetch?.(request);
+  }
+  pause() {
+    this.active.pause();
+  }
+  resume() {
+    this.active.resume();
+  }
+  stop() {
+    this.system.stop();
+    this.local.stop();
+  }
+  onVoicesChanged(listener) {
+    const notify = () => listener(this.getVoices());
+    const offSystem = this.system.onVoicesChanged(notify);
+    const offLocal = this.local.onVoicesChanged(notify);
+    return () => {
+      offSystem();
+      offLocal();
+    };
+  }
+  dispose() {
+    this.system.dispose();
+    this.local.dispose();
+  }
+  engineFor(voiceId) {
+    return this.localEnabled && voiceId.startsWith(LOCAL_VOICE_PREFIX) ? this.local : this.system;
+  }
+};
+
 // src/engine/types.ts
 function classifyVoiceQuality(name) {
   if (/\(\s*premium\s*\)\s*$/i.test(name)) return "premium";
@@ -276,7 +539,7 @@ var WebSpeechEngine = class {
       return;
     }
     const utterance = new SpeechSynthesisUtterance(request.text);
-    utterance.rate = clampRate(request.rate);
+    utterance.rate = clampRate2(request.rate);
     utterance.voice = match;
     utterance.lang = match.lang;
     this.activeUtterance = utterance;
@@ -360,7 +623,7 @@ function toVoiceInfo(voice) {
     quality: classifyVoiceQuality(voice.name)
   };
 }
-function clampRate(rate) {
+function clampRate2(rate) {
   if (!Number.isFinite(rate)) return 1;
   return Math.max(0.5, Math.min(3, rate));
 }
@@ -1133,6 +1396,7 @@ var PlaybackController = class {
           if (!this.isCurrent(activeSession, activeToken)) return;
           this.state = "playing";
           this.emit();
+          this.prefetchAfter(chunkEnd, voice?.id ?? "");
         },
         onBoundary: (kind, charIndex, charLength) => {
           if (!this.isCurrent(activeSession, activeToken)) return;
@@ -1192,6 +1456,17 @@ var PlaybackController = class {
       }
     );
   }
+  /** Lets engines that synthesise ahead (the local voice service) prepare the next two utterances. */
+  prefetchAfter(chunkEnd, voiceId) {
+    if (!this.engine.prefetch || !voiceId) return;
+    let start = chunkEnd + 1;
+    for (let ahead = 0; ahead < 2 && start < this.segments.length; ahead += 1) {
+      const end = this.findChunkEnd(start);
+      const text = end === start || !this.extracted ? this.segments[start].text : this.extracted.text.slice(this.segments[start].speechStart, this.segments[end].speechEnd);
+      this.engine.prefetch({ text, voiceId, rate: this.rate });
+      start = end + 1;
+    }
+  }
   /** Last sentence index of the utterance that starts at `start`. */
   findChunkEnd(start) {
     if (this.chunking === "sentence" || !this.extracted) return start;
@@ -1239,7 +1514,7 @@ function findMatchingSegment(nextSegments, oldSeg, oldIndex) {
 }
 
 // src/settings.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/settings-helpers.ts
 var SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
@@ -1261,6 +1536,8 @@ var DEFAULT_SETTINGS = {
   readCode: false,
   readTables: false,
   narrationChunking: "sentence",
+  localVoices: false,
+  localServerUrl: "http://127.0.0.1:8880",
   devTools: false
 };
 function normalizeSpeed(rate) {
@@ -1299,6 +1576,8 @@ function migrateSettings(saved) {
     readCode,
     readTables,
     narrationChunking: NARRATION_CHUNKING_OPTIONS.includes(saved.narrationChunking) ? saved.narrationChunking : DEFAULT_SETTINGS.narrationChunking,
+    localVoices: saved.localVoices === true,
+    localServerUrl: typeof saved.localServerUrl === "string" && saved.localServerUrl ? saved.localServerUrl : DEFAULT_SETTINGS.localServerUrl,
     devTools: saved.devTools === true
   };
 }
@@ -1406,7 +1685,7 @@ function appLocale() {
 }
 
 // src/ui/player-bar.ts
-var import_obsidian = require("obsidian");
+var import_obsidian2 = require("obsidian");
 var PlayerBar = class {
   callbacks;
   containerEl = null;
@@ -1482,7 +1761,7 @@ var PlayerBar = class {
       text: formatSpeed(this.currentRate)
     });
     const chevronEl = this.speedBtn.createSpan({ cls: "cicero-speed-chevron" });
-    (0, import_obsidian.setIcon)(chevronEl, "chevron-down");
+    (0, import_obsidian2.setIcon)(chevronEl, "chevron-down");
     this.speedBtn.addEventListener("click", (event) => {
       event.preventDefault();
       this.openSpeedMenu();
@@ -1522,7 +1801,7 @@ var PlayerBar = class {
     const isPlaying = snapshot.state === "playing" || snapshot.state === "starting";
     if (this.playPauseBtn) {
       this.playPauseBtn.empty();
-      (0, import_obsidian.setIcon)(this.playPauseBtn, isPlaying ? "circle-pause" : "circle-play");
+      (0, import_obsidian2.setIcon)(this.playPauseBtn, isPlaying ? "circle-pause" : "circle-play");
       const label = isPlaying ? "Pause" : "Play";
       this.playPauseBtn.setAttribute("aria-label", label);
       this.playPauseBtn.setAttribute("title", label);
@@ -1557,7 +1836,7 @@ var PlayerBar = class {
   renderHighlightButton() {
     if (!this.highlightBtn) return;
     this.highlightBtn.empty();
-    (0, import_obsidian.setIcon)(this.highlightBtn, this.highlightEnabled ? "eye" : "eye-off");
+    (0, import_obsidian2.setIcon)(this.highlightBtn, this.highlightEnabled ? "eye" : "eye-off");
     const label = this.highlightEnabled ? "Hide reading highlight" : "Show reading highlight";
     this.highlightBtn.setAttribute("aria-label", label);
     this.highlightBtn.setAttribute("title", label);
@@ -1565,7 +1844,7 @@ var PlayerBar = class {
   }
   openSpeedMenu() {
     if (!this.speedBtn) return;
-    const menu = new import_obsidian.Menu();
+    const menu = new import_obsidian2.Menu();
     const active = findClosestSpeed(this.currentRate);
     for (const rate of SPEED_OPTIONS) {
       menu.addItem((item) => {
@@ -1583,7 +1862,7 @@ var PlayerBar = class {
       cls,
       attr: { type: "button", "aria-label": label, title: label }
     });
-    (0, import_obsidian.setIcon)(btn, icon);
+    (0, import_obsidian2.setIcon)(btn, icon);
     btn.addEventListener("click", onClick);
     return btn;
   }
@@ -1618,7 +1897,7 @@ function toExtractionOptions(settings, baseOffset = 0) {
     baseOffset
   };
 }
-var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
+var CiceroSettingTab = class extends import_obsidian3.PluginSettingTab {
   host;
   selectedLanguage = "";
   sampleText = "";
@@ -1655,6 +1934,10 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
             name: "Voice preview",
             searchable: false,
             render: (setting) => this.renderPreviewSetting(setting)
+          },
+          {
+            name: "Local voices",
+            render: (setting) => this.configureLocalVoicesSetting(setting)
           },
           {
             name: "Better voices",
@@ -1732,26 +2015,27 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("cicero-settings");
-    this.renderIntro(new import_obsidian2.Setting(containerEl));
-    new import_obsidian2.Setting(containerEl).setName("Voice").setHeading();
-    this.configureLanguageSetting(new import_obsidian2.Setting(containerEl).setName("Language"));
-    this.configureVoiceSetting(new import_obsidian2.Setting(containerEl).setName("Voice"));
-    this.renderPreviewSetting(new import_obsidian2.Setting(containerEl));
-    this.renderBetterVoices(new import_obsidian2.Setting(containerEl));
-    new import_obsidian2.Setting(containerEl).setName("Reading").setHeading();
-    this.configureSpeedSetting(new import_obsidian2.Setting(containerEl).setName("Reading speed"));
-    this.configureHighlightSetting(new import_obsidian2.Setting(containerEl).setName("Highlight"));
+    this.renderIntro(new import_obsidian3.Setting(containerEl));
+    new import_obsidian3.Setting(containerEl).setName("Voice").setHeading();
+    this.configureLanguageSetting(new import_obsidian3.Setting(containerEl).setName("Language"));
+    this.configureVoiceSetting(new import_obsidian3.Setting(containerEl).setName("Voice"));
+    this.renderPreviewSetting(new import_obsidian3.Setting(containerEl));
+    this.configureLocalVoicesSetting(new import_obsidian3.Setting(containerEl).setName("Local voices"));
+    this.renderBetterVoices(new import_obsidian3.Setting(containerEl));
+    new import_obsidian3.Setting(containerEl).setName("Reading").setHeading();
+    this.configureSpeedSetting(new import_obsidian3.Setting(containerEl).setName("Reading speed"));
+    this.configureHighlightSetting(new import_obsidian3.Setting(containerEl).setName("Highlight"));
     this.configureToggleSetting(
-      new import_obsidian2.Setting(containerEl).setName("Follow text").setDesc("Scroll with the spoken passage."),
+      new import_obsidian3.Setting(containerEl).setName("Follow text").setDesc("Scroll with the spoken passage."),
       "followText"
     );
-    new import_obsidian2.Setting(containerEl).setName("Content").setHeading();
-    this.renderContentIntro(new import_obsidian2.Setting(containerEl));
-    this.configureToggleSetting(new import_obsidian2.Setting(containerEl).setName("Headings"), "readHeadings");
-    this.configureToggleSetting(new import_obsidian2.Setting(containerEl).setName("Properties"), "readProperties");
-    this.configureToggleSetting(new import_obsidian2.Setting(containerEl).setName("Code"), "readCode");
-    this.configureToggleSetting(new import_obsidian2.Setting(containerEl).setName("Tables"), "readTables");
-    this.renderPrivacyFooter(new import_obsidian2.Setting(containerEl));
+    new import_obsidian3.Setting(containerEl).setName("Content").setHeading();
+    this.renderContentIntro(new import_obsidian3.Setting(containerEl));
+    this.configureToggleSetting(new import_obsidian3.Setting(containerEl).setName("Headings"), "readHeadings");
+    this.configureToggleSetting(new import_obsidian3.Setting(containerEl).setName("Properties"), "readProperties");
+    this.configureToggleSetting(new import_obsidian3.Setting(containerEl).setName("Code"), "readCode");
+    this.configureToggleSetting(new import_obsidian3.Setting(containerEl).setName("Tables"), "readTables");
+    this.renderPrivacyFooter(new import_obsidian3.Setting(containerEl));
   }
   ensureInitialVoiceState() {
     if (!this.unsubscribeVoices) {
@@ -1855,7 +2139,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
         frag.createDiv({ cls: "cicero-better-voices-steps", text: downloadInstructions() });
       })
     );
-    if (import_obsidian2.Platform.isMacOS) {
+    if (import_obsidian3.Platform.isMacOS) {
       setting.addButton(
         (button) => button.setButtonText("Download voices \u2197").onClick(() => {
           window.open("https://support.apple.com/guide/mac-help/mchlp2290/mac");
@@ -1867,9 +2151,30 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
         const updated = this.host.refreshVoices();
         this.repopulate(updated);
         const better = updated.filter((v) => v.quality !== "unknown").length;
-        new import_obsidian2.Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
+        const local = updated.filter((v) => v.source === "local-server").length;
+        new import_obsidian3.Notice(
+          `Found ${updated.length - local} system voices, ${better} Enhanced or Premium${local ? `, and ${local} local voices` : ""}.`
+        );
       })
     );
+  }
+  configureLocalVoicesSetting(setting) {
+    if (!import_obsidian3.Platform.isDesktopApp) {
+      setting.settingEl.hide();
+      return;
+    }
+    setting.setDesc("Add voices from a voice service running on this computer. Your notes stay on this device.");
+    setting.addToggle((toggle) => {
+      toggle.setValue(this.host.settings.localVoices).onChange(async (value) => {
+        const local = await this.host.setLocalVoicesEnabled(value);
+        this.repopulate(this.host.engine.getVoices());
+        if (value) {
+          new import_obsidian3.Notice(
+            local.length > 0 ? `Found ${local.length} local voices.` : "The local voice service is not running on this computer."
+          );
+        }
+      });
+    });
   }
   repopulate(voices) {
     this.populateLanguages(voices);
@@ -1931,7 +2236,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     setting.controlEl.remove();
     const footer = setting.infoEl.createDiv({ cls: "cicero-privacy-footer" });
     const iconSpan = footer.createSpan({ cls: "cicero-privacy-icon" });
-    (0, import_obsidian2.setIcon)(iconSpan, "shield-check");
+    (0, import_obsidian3.setIcon)(iconSpan, "shield-check");
     footer.createSpan({ text: "Your notes never leave your device." });
   }
   populateLanguages(voices) {
@@ -1962,10 +2267,12 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
       this.voiceSelectEl.createEl("option", { value: "", text: "No on-device voices" });
       return;
     }
+    const isLocal = (v) => v.source === "local-server";
     const groups = [
-      ["Premium", voices.filter((v) => v.quality === "premium")],
-      ["Enhanced", voices.filter((v) => v.quality === "enhanced")],
-      ["Other voices", voices.filter((v) => v.quality === "unknown")]
+      ["Local voices", voices.filter(isLocal)],
+      ["Premium", voices.filter((v) => !isLocal(v) && v.quality === "premium")],
+      ["Enhanced", voices.filter((v) => !isLocal(v) && v.quality === "enhanced")],
+      ["Other voices", voices.filter((v) => !isLocal(v) && v.quality === "unknown")]
     ];
     const showDialect = new Set(voices.map((v) => v.lang)).size > 1;
     const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;
@@ -1982,17 +2289,17 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
   updatePreviewButton(playing) {
     if (!this.previewBtnEl) return;
     this.previewBtnEl.empty();
-    (0, import_obsidian2.setIcon)(this.previewBtnEl, playing ? "circle-stop" : "circle-play");
+    (0, import_obsidian3.setIcon)(this.previewBtnEl, playing ? "circle-stop" : "circle-play");
     const label = playing ? "Stop voice preview" : "Play voice preview";
     this.previewBtnEl.setAttribute("aria-label", label);
     this.previewBtnEl.setAttribute("title", label);
   }
 };
 function downloadInstructions() {
-  if (import_obsidian2.Platform.isIosApp) {
+  if (import_obsidian3.Platform.isIosApp) {
     return "Settings \u2192 Accessibility \u2192 Read & Speak \u2192 Voices (Spoken Content on iOS 18 and earlier). Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.";
   }
-  if (import_obsidian2.Platform.isMacOS) {
+  if (import_obsidian3.Platform.isMacOS) {
     return "System Settings \u2192 Accessibility \u2192 Read & Speak (Spoken Content on macOS 15 and earlier) \u2192 System voice \u2192 Manage Voices. Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.";
   }
   return "Install voices in your system speech settings, then refresh voices here.";
@@ -2118,9 +2425,10 @@ function segmentSpeech(extracted, options = {}) {
 // src/main.ts
 var WAVEFORM_ICON_ID = "cicero-waveform";
 var WAVEFORM_ICON_SVG = '<path d="M16 40v20M33 18v64M50 32v36M67 24v52M84 40v20" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>';
-var CiceroPlugin = class extends import_obsidian3.Plugin {
+var CiceroPlugin = class extends import_obsidian4.Plugin {
   settings = { ...DEFAULT_SETTINGS };
   engine;
+  localEngine;
   controller;
   playerBar;
   highlightBridge;
@@ -2137,11 +2445,15 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   lastEnabledHighlightStyle = "sentence-word";
   async onload() {
     await this.loadSettings();
-    (0, import_obsidian3.addIcon)(WAVEFORM_ICON_ID, WAVEFORM_ICON_SVG);
+    (0, import_obsidian4.addIcon)(WAVEFORM_ICON_ID, WAVEFORM_ICON_SVG);
     if (this.settings.highlightStyle !== "off") {
       this.lastEnabledHighlightStyle = this.settings.highlightStyle;
     }
-    this.engine = new WebSpeechEngine();
+    this.localEngine = new LocalServerEngine(
+      isLoopbackUrl(this.settings.localServerUrl) ? this.settings.localServerUrl : DEFAULT_SETTINGS.localServerUrl
+    );
+    this.engine = new CombinedEngine(new WebSpeechEngine(), this.localEngine);
+    this.engine.setLocalEnabled(this.settings.localVoices && import_obsidian4.Platform.isDesktopApp);
     this.controller = new PlaybackController(this.engine, { fallbackLocale: appLocale() });
     this.controller.setChunking(this.settings.narrationChunking);
     this.highlightBridge = new EditorHighlightBridge(() => {
@@ -2186,9 +2498,9 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
     this.addRibbonIcon(WAVEFORM_ICON_ID, "Read note with Cicero", () => {
-      const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
       if (!view) {
-        new import_obsidian3.Notice("Open a note to read aloud.");
+        new import_obsidian4.Notice("Open a note to read aloud.");
         return;
       }
       this.handleHeaderTrigger(view);
@@ -2197,7 +2509,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       id: "read-selection",
       name: "Read selection",
       editorCheckCallback: (checking, _editor, ctx) => {
-        const view = ctx instanceof import_obsidian3.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+        const view = ctx instanceof import_obsidian4.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
         if (!view || !view.editor.somethingSelected()) return false;
         if (!checking) this.readSelection(view);
         return true;
@@ -2207,7 +2519,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       id: "read-note",
       name: "Read note",
       editorCheckCallback: (checking, _editor, ctx) => {
-        const view = ctx instanceof import_obsidian3.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+        const view = ctx instanceof import_obsidian4.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
         if (!view) return false;
         if (!checking) this.readNote(view);
         return true;
@@ -2217,7 +2529,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       id: "read-from-cursor",
       name: "Read from cursor",
       editorCheckCallback: (checking, _editor, ctx) => {
-        const view = ctx instanceof import_obsidian3.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+        const view = ctx instanceof import_obsidian4.MarkdownView ? ctx : this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
         if (!view) return false;
         if (!checking) this.readFromCursor(view);
         return true;
@@ -2229,9 +2541,9 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       callback: () => {
         const snap = this.controller.getSnapshot();
         if (snap.state === "idle") {
-          const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+          const view = this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
           if (!view) {
-            new import_obsidian3.Notice("Open a note to read aloud.");
+            new import_obsidian4.Notice("Open a note to read aloud.");
             return;
           }
           if (view.editor.somethingSelected()) {
@@ -2275,7 +2587,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     });
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, info) => {
-        const view = info instanceof import_obsidian3.MarkdownView ? info : this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
+        const view = info instanceof import_obsidian4.MarkdownView ? info : this.app.workspace.getActiveViewOfType(import_obsidian4.MarkdownView);
         if (!view) return;
         if (editor.somethingSelected()) {
           menu.addItem((item) => {
@@ -2325,7 +2637,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         const view = leaf?.view;
-        if (view instanceof import_obsidian3.MarkdownView) this.stopIfNoteChanged(view.file?.path ?? null);
+        if (view instanceof import_obsidian4.MarkdownView) this.stopIfNoteChanged(view.file?.path ?? null);
         this.syncHeaderActions();
       })
     );
@@ -2384,6 +2696,12 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   refreshVoices() {
     return this.engine.refreshVoices();
   }
+  async setLocalVoicesEnabled(enabled) {
+    this.settings.localVoices = enabled;
+    await this.saveSettings();
+    this.engine.setLocalEnabled(enabled);
+    return enabled ? this.localEngine.loadVoices() : [];
+  }
   isPreviewPlaying() {
     return this.previewActive;
   }
@@ -2420,7 +2738,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         onResume: () => void 0,
         onEnd: finish,
         onError: (_code, message) => {
-          if (this.previewToken === token) new import_obsidian3.Notice(message);
+          if (this.previewToken === token) new import_obsidian4.Notice(message);
           finish();
         }
       }
@@ -2440,7 +2758,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     const fromOffset = editor.posToOffset(editor.getCursor("from"));
     const toOffset = editor.posToOffset(editor.getCursor("to"));
     if (toOffset <= fromOffset) {
-      new import_obsidian3.Notice("Select some text to read aloud.");
+      new import_obsidian4.Notice("Select some text to read aloud.");
       return;
     }
     const fullText = editor.getValue();
@@ -2450,7 +2768,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     const extracted = extractSpeechFromMarkdown(selectedText, options);
     const segments = segmentSpeech(extracted, { locale: this.settings.voiceLang || void 0 });
     if (segments.length === 0) {
-      new import_obsidian3.Notice("No readable text found in selection.");
+      new import_obsidian4.Notice("No readable text found in selection.");
       return;
     }
     this.lastSelectionRange = { from: fromOffset, to: toOffset };
@@ -2461,7 +2779,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     const extracted = extractSpeechFromMarkdown(fullText, toExtractionOptions(this.settings, 0));
     const segments = segmentSpeech(extracted, { locale: this.settings.voiceLang || void 0 });
     if (segments.length === 0) {
-      new import_obsidian3.Notice("No readable text found in this note.");
+      new import_obsidian4.Notice("No readable text found in this note.");
       return;
     }
     this.lastSelectionRange = null;
@@ -2473,7 +2791,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     const extracted = extractSpeechFromMarkdown(fullText, toExtractionOptions(this.settings, 0));
     const segments = segmentSpeech(extracted, { locale: this.settings.voiceLang || void 0 });
     if (segments.length === 0) {
-      new import_obsidian3.Notice("No readable text found in this note.");
+      new import_obsidian4.Notice("No readable text found in this note.");
       return;
     }
     this.lastSelectionRange = null;
@@ -2517,7 +2835,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   syncHeaderActions() {
     const liveViews = /* @__PURE__ */ new Set();
     this.app.workspace.iterateAllLeaves((leaf) => {
-      if (leaf.view instanceof import_obsidian3.MarkdownView) {
+      if (leaf.view instanceof import_obsidian4.MarkdownView) {
         liveViews.add(leaf.view);
         if (!this.headerActions.has(leaf.view)) {
           const btn = leaf.view.addAction(WAVEFORM_ICON_ID, "Read aloud with Cicero", () => {
@@ -2576,11 +2894,11 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       group: "up to three sentences per utterance",
       paragraph: "one paragraph per utterance"
     };
-    new import_obsidian3.Notice(`Narration: ${labels[next]}. Press play to hear it.`);
+    new import_obsidian4.Notice(`Narration: ${labels[next]}. Press play to hear it.`);
   }
   handleSnapshot(snapshot) {
     if (snapshot.state === "error" && this.lastSnapshotState !== "error" && snapshot.errorMessage) {
-      new import_obsidian3.Notice(snapshot.errorMessage);
+      new import_obsidian4.Notice(snapshot.errorMessage);
     }
     this.lastSnapshotState = snapshot.state;
     this.playerBar.update(snapshot);

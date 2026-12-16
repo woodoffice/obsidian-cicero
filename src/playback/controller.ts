@@ -386,6 +386,7 @@ export class PlaybackController {
           if (!this.isCurrent(activeSession, activeToken)) return;
           this.state = 'playing';
           this.emit();
+          this.prefetchAfter(chunkEnd, voice?.id ?? '');
         },
         onBoundary: (kind, charIndex, charLength) => {
           if (!this.isCurrent(activeSession, activeToken)) return;
@@ -445,6 +446,21 @@ export class PlaybackController {
         },
       },
     );
+  }
+
+  /** Lets engines that synthesise ahead (the local voice service) prepare the next two utterances. */
+  private prefetchAfter(chunkEnd: number, voiceId: string): void {
+    if (!this.engine.prefetch || !voiceId) return;
+    let start = chunkEnd + 1;
+    for (let ahead = 0; ahead < 2 && start < this.segments.length; ahead += 1) {
+      const end = this.findChunkEnd(start);
+      const text =
+        end === start || !this.extracted
+          ? this.segments[start].text
+          : this.extracted.text.slice(this.segments[start].speechStart, this.segments[end].speechEnd);
+      this.engine.prefetch({ text, voiceId, rate: this.rate });
+      start = end + 1;
+    }
   }
 
   /** Last sentence index of the utterance that starts at `start`. */

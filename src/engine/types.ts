@@ -7,6 +7,8 @@ export interface VoiceInfo {
   localService: boolean;
   isDefault: boolean;
   quality: VoiceQuality;
+  /** Where the voice comes from. Apple and other system voices unless set. */
+  source?: 'system' | 'local-server';
 }
 
 export interface VoicePreference {
@@ -44,6 +46,8 @@ export interface SpeechEngine {
   getVoices(): VoiceInfo[];
   refreshVoices(): VoiceInfo[];
   speak(request: SpeakRequest, callbacks: SpeakCallbacks): void;
+  /** Optional: prepare the next request so playback continues without a gap. */
+  prefetch?(request: SpeakRequest): void;
   pause(): void;
   resume(): void;
   stop(): void;

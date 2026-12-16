@@ -147,3 +147,9 @@ Measured in Obsidian with the same 4-sentence passage, rate 1.0:
 - Grouped modes keep previous, next, repeat, speed changes and reading position sentence-based: they restart from the current sentence. Groups never cross a paragraph, heading or list item, and are capped at 600 (group) and 1,500 (paragraph) characters.
 - Risk: a voice that fires no word events would keep the sentence highlight on the first sentence of a group.
 - **Default stays one sentence per utterance** until a listening test says otherwise. To compare, set `"devTools": true` in the plugin's `data.json`, reload, and run **Cicero: Developer: cycle narration chunking**.
+
+### Local voices (Kokoro on localhost), added after listening
+- Stanley preferred Kokoro voices to Apple Premium voices in a side-by-side listen. Built as an optional, desktop-only engine, off by default (`tools/local-voices`).
+- Privacy: Cicero accepts only loopback `http` addresses; the service binds `127.0.0.1`, checks the `Host` header, refuses browser origins other than Obsidian, and never logs text.
+- Measured on M4 Max: generation 8–10× faster than real time; first sentence starts in ~1.4 s; with the next two utterances prepared ahead, gaps between sentences are 30–60 ms.
+- No word boundaries, so highlighting is by sentence. Pause, resume, speed (via `playbackRate`), previous, next and repeat work as with Apple voices.

@@ -1,9 +1,11 @@
-import { MarkdownView, Notice, Plugin, addIcon } from 'obsidian';
+import { MarkdownView, Notice, Platform, Plugin, addIcon } from 'obsidian';
 import {
   EditorHighlightBridge,
   createCiceroHighlightExtension,
 } from './editor/highlight-extension';
-import { SpeechEngine, VoiceInfo, resolveVoice } from './engine/types';
+import { CombinedEngine } from './engine/combined-engine';
+import { LocalServerEngine, isLoopbackUrl } from './engine/local-server-engine';
+import { VoiceInfo, resolveVoice } from './engine/types';
 import { WebSpeechEngine } from './engine/web-speech-engine';
 import { PlaybackController, PlaybackSnapshot, SessionOrigin } from './playback/controller';
 import {
@@ -32,7 +34,8 @@ const WAVEFORM_ICON_SVG =
 
 export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   settings: CiceroSettings = { ...DEFAULT_SETTINGS };
-  engine!: SpeechEngine;
+  engine!: CombinedEngine;
+  private localEngine!: LocalServerEngine;
 
   private controller!: PlaybackController;
   private playerBar!: PlayerBar;
@@ -58,7 +61,11 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       this.lastEnabledHighlightStyle = this.settings.highlightStyle;
     }
 
-    this.engine = new WebSpeechEngine();
+    this.localEngine = new LocalServerEngine(
+      isLoopbackUrl(this.settings.localServerUrl) ? this.settings.localServerUrl : DEFAULT_SETTINGS.localServerUrl,
+    );
+    this.engine = new CombinedEngine(new WebSpeechEngine(), this.localEngine);
+    this.engine.setLocalEnabled(this.settings.localVoices && Platform.isDesktopApp);
     this.controller = new PlaybackController(this.engine, { fallbackLocale: appLocale() });
     this.controller.setChunking(this.settings.narrationChunking);
     this.highlightBridge = new EditorHighlightBridge(() => {
@@ -341,6 +348,13 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
   refreshVoices(): VoiceInfo[] {
     return this.engine.refreshVoices();
+  }
+
+  async setLocalVoicesEnabled(enabled: boolean): Promise<VoiceInfo[]> {
+    this.settings.localVoices = enabled;
+    await this.saveSettings();
+    this.engine.setLocalEnabled(enabled);
+    return enabled ? this.localEngine.loadVoices() : [];
   }
 
   isPreviewPlaying(): boolean {

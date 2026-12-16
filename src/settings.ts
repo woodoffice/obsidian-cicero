@@ -51,6 +51,7 @@ export interface CiceroSettingsHost {
   applyRateChange(rate: number): void;
   applyVoiceChange(voiceId: string): void;
   refreshVoices(): VoiceInfo[];
+  setLocalVoicesEnabled(enabled: boolean): Promise<VoiceInfo[]>;
   isPreviewPlaying(): boolean;
   togglePreview(sampleText: string, onStateChange: (playing: boolean) => void): void;
   stopPreview(): void;
@@ -96,6 +97,10 @@ export class CiceroSettingTab extends PluginSettingTab {
             name: 'Voice preview',
             searchable: false,
             render: setting => this.renderPreviewSetting(setting),
+          },
+          {
+            name: 'Local voices',
+            render: setting => this.configureLocalVoicesSetting(setting),
           },
           {
             name: 'Better voices',
@@ -183,6 +188,7 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.configureLanguageSetting(new Setting(containerEl).setName('Language'));
     this.configureVoiceSetting(new Setting(containerEl).setName('Voice'));
     this.renderPreviewSetting(new Setting(containerEl));
+    this.configureLocalVoicesSetting(new Setting(containerEl).setName('Local voices'));
     this.renderBetterVoices(new Setting(containerEl));
 
     new Setting(containerEl).setName('Reading').setHeading();
@@ -332,9 +338,33 @@ export class CiceroSettingTab extends PluginSettingTab {
         const updated = this.host.refreshVoices();
         this.repopulate(updated);
         const better = updated.filter(v => v.quality !== 'unknown').length;
-        new Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
+        const local = updated.filter(v => v.source === 'local-server').length;
+        new Notice(
+          `Found ${updated.length - local} system voices, ${better} Enhanced or Premium${local ? `, and ${local} local voices` : ''}.`,
+        );
       }),
     );
+  }
+
+  private configureLocalVoicesSetting(setting: Setting): void {
+    if (!Platform.isDesktopApp) {
+      setting.settingEl.hide();
+      return;
+    }
+    setting.setDesc('Add voices from a voice service running on this computer. Your notes stay on this device.');
+    setting.addToggle(toggle => {
+      toggle.setValue(this.host.settings.localVoices).onChange(async value => {
+        const local = await this.host.setLocalVoicesEnabled(value);
+        this.repopulate(this.host.engine.getVoices());
+        if (value) {
+          new Notice(
+            local.length > 0
+              ? `Found ${local.length} local voices.`
+              : 'The local voice service is not running on this computer.',
+          );
+        }
+      });
+    });
   }
 
   private repopulate(voices: VoiceInfo[]): void {
@@ -450,10 +480,12 @@ export class CiceroSettingTab extends PluginSettingTab {
     }
 
     // Premium and Enhanced first. Quality is unknown for every other voice.
+    const isLocal = (v: VoiceInfo): boolean => v.source === 'local-server';
     const groups: [string, VoiceInfo[]][] = [
-      ['Premium', voices.filter(v => v.quality === 'premium')],
-      ['Enhanced', voices.filter(v => v.quality === 'enhanced')],
-      ['Other voices', voices.filter(v => v.quality === 'unknown')],
+      ['Local voices', voices.filter(isLocal)],
+      ['Premium', voices.filter(v => !isLocal(v) && v.quality === 'premium')],
+      ['Enhanced', voices.filter(v => !isLocal(v) && v.quality === 'enhanced')],
+      ['Other voices', voices.filter(v => !isLocal(v) && v.quality === 'unknown')],
     ];
     const showDialect = new Set(voices.map(v => v.lang)).size > 1;
     const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;

@@ -26,6 +26,9 @@ export interface CiceroSettings {
   readCode: boolean;
   readTables: boolean;
   narrationChunking: NarrationChunking;
+  /** Desktop only: also offer voices from a voice service on this computer. */
+  localVoices: boolean;
+  localServerUrl: string;
   /** Enables developer commands, such as comparing narration chunking. Set by hand in data.json. */
   devTools: boolean;
 }
@@ -48,6 +51,8 @@ export const DEFAULT_SETTINGS: CiceroSettings = {
   readCode: false,
   readTables: false,
   narrationChunking: 'sentence',
+  localVoices: false,
+  localServerUrl: 'http://127.0.0.1:8880',
   devTools: false,
 };
 
@@ -117,6 +122,11 @@ export function migrateSettings(saved: LegacyCiceroSettings | null | undefined):
     narrationChunking: NARRATION_CHUNKING_OPTIONS.includes(saved.narrationChunking as NarrationChunking)
       ? (saved.narrationChunking as NarrationChunking)
       : DEFAULT_SETTINGS.narrationChunking,
+    localVoices: saved.localVoices === true,
+    localServerUrl:
+      typeof saved.localServerUrl === 'string' && saved.localServerUrl
+        ? saved.localServerUrl
+        : DEFAULT_SETTINGS.localServerUrl,
     devTools: saved.devTools === true,
   };
 }

@@ -46,6 +46,8 @@ Cicero only ever speaks with a voice on your device. If no local voice is instal
 
 Once the voices are installed, reading works offline.
 
+On Mac you can also turn on **Local voices** to use a voice service running on your own computer, such as Kokoro. Cicero only connects to this computer, so your notes still stay on your device. See [tools/local-voices](tools/local-voices/README.md) for setup.
+
 ## Settings
 
 **Voice.** Choose a language and voice, preview how it sounds and discover additional system voices.
