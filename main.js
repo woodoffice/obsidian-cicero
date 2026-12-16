@@ -1356,18 +1356,30 @@ function formatLanguageLabel(tag, allTags) {
   }
   return langName;
 }
+function baseLanguage(tag) {
+  return tag.replace("_", "-").split("-")[0].toLowerCase();
+}
 function buildLanguageOptions(voices) {
-  const uniqueCodes = [...new Set(voices.map((v) => v.lang).filter(Boolean))];
-  const options = uniqueCodes.map((code) => ({
-    code,
-    label: formatLanguageLabel(code, uniqueCodes)
-  }));
+  const bases = [...new Set(voices.map((v) => v.lang).filter(Boolean).map(baseLanguage))];
+  const options = bases.map((code) => ({ code, label: formatLanguageLabel(code, [code]) }));
   options.sort((a, b) => a.label.localeCompare(b.label));
   return options;
 }
-function formatVoiceDisplayName(voice) {
+function formatDialect(tag) {
+  const region = tag.replace("_", "-").split("-")[1]?.toUpperCase();
+  if (!region) return "";
+  if (REGION_SHORT_NAMES[region]) return REGION_SHORT_NAMES[region];
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" }).of(region) ?? region;
+  } catch {
+    return region;
+  }
+}
+function formatVoiceDisplayName(voice, showDialect = false) {
   let clean = voice.name.replace(/\s*\((?:Premium|Enhanced)\)\s*/gi, " ").replace(/\s*\([^()]*\([^()]*\)[^()]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
   if (!clean) clean = voice.name;
+  const dialect = showDialect ? formatDialect(voice.lang) : "";
+  if (dialect) clean = `${clean} (${dialect})`;
   if (voice.quality === "premium") return `${clean} \u2014 Premium`;
   if (voice.quality === "enhanced") return `${clean} \u2014 Enhanced`;
   return clean;
@@ -1748,7 +1760,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     const voices = this.host.engine.getVoices();
     const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     if (!this.selectedLanguage) {
-      this.selectedLanguage = resolved?.lang || voices[0]?.lang || "en-US";
+      this.selectedLanguage = baseLanguage(resolved?.lang || voices[0]?.lang || "en");
     }
     if (!this.sampleText) {
       this.sampleText = getPreviewSampleForLanguage(this.selectedLanguage);
@@ -1772,7 +1784,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
       drop.onChange(async (value) => {
         this.selectedLanguage = value;
         const allVoices = this.host.engine.getVoices();
-        const matching = allVoices.filter((v) => v.lang === value);
+        const matching = allVoices.filter((v) => baseLanguage(v.lang) === value);
         this.populateVoicesForLanguage(matching);
         const nextVoice = matching[0];
         if (nextVoice) {
@@ -1932,7 +1944,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     }
     if (!languages.some((l) => l.code === this.selectedLanguage)) {
       const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
-      this.selectedLanguage = resolved?.lang ?? languages[0].code;
+      this.selectedLanguage = resolved ? baseLanguage(resolved.lang) : languages[0].code;
     }
     for (const lang of languages) {
       this.languageSelectEl.createEl("option", { value: lang.code, text: lang.label });
@@ -1941,7 +1953,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
   }
   getVoicesForSelectedLanguage(voices) {
     if (!this.selectedLanguage) return voices;
-    return voices.filter((v) => v.lang === this.selectedLanguage);
+    return voices.filter((v) => baseLanguage(v.lang) === this.selectedLanguage);
   }
   populateVoicesForLanguage(voices) {
     if (!this.voiceSelectEl) return;
@@ -1955,12 +1967,13 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
       ["Enhanced", voices.filter((v) => v.quality === "enhanced")],
       ["Other voices", voices.filter((v) => v.quality === "unknown")]
     ];
+    const showDialect = new Set(voices.map((v) => v.lang)).size > 1;
     const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;
     for (const [label, list] of groups) {
       if (list.length === 0) continue;
       const parent = useGroups ? this.voiceSelectEl.createEl("optgroup", { attr: { label } }) : this.voiceSelectEl;
       for (const voice of list) {
-        parent.createEl("option", { value: voice.id, text: formatVoiceDisplayName(voice) });
+        parent.createEl("option", { value: voice.id, text: formatVoiceDisplayName(voice, showDialect) });
       }
     }
     const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());

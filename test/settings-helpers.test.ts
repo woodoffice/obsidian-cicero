@@ -55,15 +55,16 @@ describe('settings migration and helpers', () => {
 
     const languages = buildLanguageOptions(voices);
     expect(languages).toEqual([
-      { code: 'en-GB', label: 'English (UK)' },
-      { code: 'en-US', label: 'English (US)' },
-      { code: 'sv-SE', label: 'Swedish' },
+      { code: 'en', label: 'English' },
+      { code: 'sv', label: 'Swedish' },
     ]);
 
     expect(formatVoiceDisplayName(voices[0])).toBe('Serena — Premium');
     expect(formatVoiceDisplayName(voices[3])).toBe('Daniel — Enhanced');
     expect(formatVoiceDisplayName(voices[2])).toBe('Alva');
     expect(formatVoiceDisplayName(voices[4])).toBe('Eddy');
+    expect(formatVoiceDisplayName(voices[1], true)).toBe('Ava (US) — Premium');
+    expect(formatVoiceDisplayName(voices[3], true)).toBe('Daniel (UK) — Enhanced');
   });
 
   it('provides literary preview text for English and localized fallbacks', () => {

@@ -16,6 +16,7 @@ import {
   buildLanguageOptions,
   formatVoiceDisplayName,
   appLocale,
+  baseLanguage,
   getPreviewSampleForLanguage,
   migrateSettings,
 } from './settings-helpers';
@@ -210,7 +211,7 @@ export class CiceroSettingTab extends PluginSettingTab {
     const voices = this.host.engine.getVoices();
     const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     if (!this.selectedLanguage) {
-      this.selectedLanguage = resolved?.lang || voices[0]?.lang || 'en-US';
+      this.selectedLanguage = baseLanguage(resolved?.lang || voices[0]?.lang || 'en');
     }
     if (!this.sampleText) {
       this.sampleText = getPreviewSampleForLanguage(this.selectedLanguage);
@@ -236,7 +237,7 @@ export class CiceroSettingTab extends PluginSettingTab {
       drop.onChange(async value => {
         this.selectedLanguage = value;
         const allVoices = this.host.engine.getVoices();
-        const matching = allVoices.filter(v => v.lang === value);
+        const matching = allVoices.filter(v => baseLanguage(v.lang) === value);
         this.populateVoicesForLanguage(matching);
 
         const nextVoice = matching[0];
@@ -425,7 +426,7 @@ export class CiceroSettingTab extends PluginSettingTab {
 
     if (!languages.some(l => l.code === this.selectedLanguage)) {
       const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
-      this.selectedLanguage = resolved?.lang ?? languages[0].code;
+      this.selectedLanguage = resolved ? baseLanguage(resolved.lang) : languages[0].code;
     }
 
     for (const lang of languages) {
@@ -436,7 +437,7 @@ export class CiceroSettingTab extends PluginSettingTab {
 
   private getVoicesForSelectedLanguage(voices: VoiceInfo[]): VoiceInfo[] {
     if (!this.selectedLanguage) return voices;
-    return voices.filter(v => v.lang === this.selectedLanguage);
+    return voices.filter(v => baseLanguage(v.lang) === this.selectedLanguage);
   }
 
   private populateVoicesForLanguage(voices: VoiceInfo[]): void {
@@ -454,12 +455,13 @@ export class CiceroSettingTab extends PluginSettingTab {
       ['Enhanced', voices.filter(v => v.quality === 'enhanced')],
       ['Other voices', voices.filter(v => v.quality === 'unknown')],
     ];
+    const showDialect = new Set(voices.map(v => v.lang)).size > 1;
     const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;
     for (const [label, list] of groups) {
       if (list.length === 0) continue;
       const parent = useGroups ? this.voiceSelectEl.createEl('optgroup', { attr: { label } }) : this.voiceSelectEl;
       for (const voice of list) {
-        parent.createEl('option', { value: voice.id, text: formatVoiceDisplayName(voice) });
+        parent.createEl('option', { value: voice.id, text: formatVoiceDisplayName(voice, showDialect) });
       }
     }
 

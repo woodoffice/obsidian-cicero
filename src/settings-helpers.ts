@@ -192,17 +192,30 @@ export function formatLanguageLabel(tag: string, allTags: string[]): string {
   return langName;
 }
 
+export function baseLanguage(tag: string): string {
+  return tag.replace('_', '-').split('-')[0].toLowerCase();
+}
+
+/** One option per language. Dialects are shown on the voices themselves. */
 export function buildLanguageOptions(voices: VoiceInfo[]): LanguageOption[] {
-  const uniqueCodes = [...new Set(voices.map(v => v.lang).filter(Boolean))];
-  const options = uniqueCodes.map(code => ({
-    code,
-    label: formatLanguageLabel(code, uniqueCodes),
-  }));
+  const bases = [...new Set(voices.map(v => v.lang).filter(Boolean).map(baseLanguage))];
+  const options = bases.map(code => ({ code, label: formatLanguageLabel(code, [code]) }));
   options.sort((a, b) => a.label.localeCompare(b.label));
   return options;
 }
 
-export function formatVoiceDisplayName(voice: VoiceInfo): string {
+export function formatDialect(tag: string): string {
+  const region = tag.replace('_', '-').split('-')[1]?.toUpperCase();
+  if (!region) return '';
+  if (REGION_SHORT_NAMES[region]) return REGION_SHORT_NAMES[region];
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(region) ?? region;
+  } catch {
+    return region;
+  }
+}
+
+export function formatVoiceDisplayName(voice: VoiceInfo, showDialect = false): string {
   let clean = voice.name
     .replace(/\s*\((?:Premium|Enhanced)\)\s*/gi, ' ')
     .replace(/\s*\([^()]*\([^()]*\)[^()]*\)\s*/g, ' ')
@@ -210,6 +223,8 @@ export function formatVoiceDisplayName(voice: VoiceInfo): string {
     .trim();
 
   if (!clean) clean = voice.name;
+  const dialect = showDialect ? formatDialect(voice.lang) : '';
+  if (dialect) clean = `${clean} (${dialect})`;
 
   if (voice.quality === 'premium') return `${clean} — Premium`;
   if (voice.quality === 'enhanced') return `${clean} — Enhanced`;
