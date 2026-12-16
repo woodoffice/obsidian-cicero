@@ -29,7 +29,6 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
   private userScrolledAway = false;
   private lastFollowedSegmentIndex = -1;
-  private lastSessionOrigin: SessionOrigin = 'note';
   private lastSelectionRange: { from: number; to: number } | null = null;
 
   async onload(): Promise<void> {
@@ -43,16 +42,19 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
     this.playerBar = new PlayerBar({
       onTogglePlayPause: () => this.controller.togglePlayPause(),
+      onPrevious: () => {
+        this.userScrolledAway = false;
+        this.controller.previous();
+      },
+      onNext: () => {
+        this.userScrolledAway = false;
+        this.controller.next();
+      },
       onStop: () => this.stopPlayback(),
       onRateChange: rate => {
         this.settings.speed = rate;
         this.applyRateChange(rate);
         void this.saveSettings();
-      },
-      onRestartAfterEdit: () => this.restartActiveNote(),
-      onDismissEditNotice: () => {
-        this.controller.dismissEditNotice();
-        this.playerBar.unmount();
       },
     });
 
@@ -179,10 +181,36 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     );
 
     this.registerEvent(
-      this.app.workspace.on('editor-change', (_editor, info) => {
+      this.app.workspace.on('editor-change', (editor, info) => {
         const filePath = info.file?.path;
-        if (filePath) {
-          this.controller.notifyNoteEdited(filePath);
+        if (!filePath) return;
+        const snap = this.controller.getSnapshot();
+        if (snap.filePath !== filePath || snap.state === 'idle') return;
+
+        const fullText = editor.getValue();
+        let source = fullText;
+        let baseOffset = 0;
+        let skipFrontmatter = this.settings.skipFrontmatter;
+
+        if (snap.origin === 'selection' && this.lastSelectionRange) {
+          const from = Math.max(0, Math.min(this.lastSelectionRange.from, fullText.length));
+          const to = Math.max(from, Math.min(this.lastSelectionRange.to, fullText.length));
+          source = fullText.slice(from, to);
+          baseOffset = from;
+          if (from > 0) skipFrontmatter = false;
+        }
+
+        const options = toExtractionOptions(this.settings, baseOffset);
+        options.skipFrontmatter = skipFrontmatter;
+        const nextExtracted = extractSpeechFromMarkdown(source, options);
+        const nextSegments = segmentSpeech(nextExtracted, {
+          locale: this.settings.voiceLang || undefined,
+        });
+
+        const result = this.controller.reconcileEdit(filePath, nextExtracted, nextSegments);
+        if (result === 'stopped') {
+          this.highlightBridge.setTargetContainer(null);
+          this.playerBar.unmount();
         }
       }),
     );
@@ -269,18 +297,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       return;
     }
 
-    this.readRange(view, fromOffset, toOffset);
-  }
-
-  private readRange(view: MarkdownView, rawFrom: number, rawTo: number): void {
-    const fullText = view.editor.getValue();
-    const fromOffset = Math.max(0, Math.min(rawFrom, fullText.length));
-    const toOffset = Math.max(fromOffset, Math.min(rawTo, fullText.length));
-    if (toOffset <= fromOffset) {
-      new Notice('No readable text found in selection.');
-      return;
-    }
-
+    const fullText = editor.getValue();
     const selectedText = fullText.slice(fromOffset, toOffset);
     const options = toExtractionOptions(this.settings, fromOffset);
     if (fromOffset > 0) options.skipFrontmatter = false;
@@ -324,32 +341,6 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.startInView(view, 'cursor', extracted, segments, startIndex === -1 ? 0 : startIndex);
   }
 
-  private restartActiveNote(): void {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view) {
-      this.controller.dismissEditNotice();
-      this.playerBar.unmount();
-      return;
-    }
-
-    if (this.lastSessionOrigin === 'selection') {
-      if (view.editor.somethingSelected()) {
-        this.readSelection(view);
-      } else if (this.lastSelectionRange) {
-        this.readRange(view, this.lastSelectionRange.from, this.lastSelectionRange.to);
-      } else {
-        this.readNote(view);
-      }
-      return;
-    }
-
-    if (this.lastSessionOrigin === 'cursor') {
-      this.readFromCursor(view);
-    } else {
-      this.readNote(view);
-    }
-  }
-
   private startInView(
     view: MarkdownView,
     origin: SessionOrigin,
@@ -358,12 +349,11 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     startIndex: number,
   ): void {
     const filePath = view.file?.path ?? '';
-    this.lastSessionOrigin = origin;
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
 
     this.highlightBridge.setTargetContainer(view.containerEl);
-    this.playerBar.mount(view.contentEl);
+    this.playerBar.mount(view.containerEl, view.contentEl);
 
     this.controller.startSession({
       filePath,
@@ -378,8 +368,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
   private stopIfNoteChanged(nextFilePath: string | null): void {
     const snap = this.controller.getSnapshot();
-    if (!snap.filePath) return;
-    if (snap.state === 'idle' && !snap.editedMidRead) return;
+    if (!snap.filePath || snap.state === 'idle') return;
     if (nextFilePath !== snap.filePath) {
       this.stopPlayback();
     }
@@ -399,6 +388,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       snapshot.state === 'idle' ||
       snapshot.state === 'completed' ||
       snapshot.state === 'error' ||
+      !snapshot.highlightValid ||
       !snapshot.currentSegment ||
       this.settings.highlightStyle === 'off'
     ) {
@@ -416,6 +406,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     const shouldFollow =
       this.settings.followText &&
       !this.userScrolledAway &&
+      snapshot.state !== 'paused' &&
       snapshot.currentIndex !== this.lastFollowedSegmentIndex;
 
     if (shouldFollow) {

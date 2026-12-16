@@ -4,7 +4,8 @@
 - **Phase:** Phase 1 alpha (`0.1.0`, Engine A only — Web Speech, zero runtime deps, MIT-clean)
 - **Platforms:** macOS verified; `isDesktopOnly: true` until iPhone testing passes (Windows/Android untested, not claimed).
 - **Completed:**
-  - Applied Claude peer review fixes: `cancel() → resume()` Chromium workaround, local-only voice filtering, documented CodeMirror `ViewPlugin` replacing `editor.cm`, stop/detach on `file-open` / `active-leaf-change`, selection-preserving Restart after edit, accurate `FEASIBILITY.md` figures, and `isDesktopOnly: true`.
+  - Refined reading player to WOOD OFFICE top-of-note toolbar (`Play/Pause · Prev · Next · Speed dropdown — N / M · Close`), discrete speeds `0.5×–3.0×` with tabular monospace numerals, and seamless live-edit reconciliation (no "Note edited" banner).
+  - Applied Claude peer review fixes: `cancel() → resume()` Chromium workaround, local-only voice filtering, documented CodeMirror `ViewPlugin` replacing `editor.cm`, stop/detach on `file-open` / `active-leaf-change`, accurate `FEASIBILITY.md` figures, and `isDesktopOnly: true`.
   - Engine B (bundled ONNX/WASM) formally dropped for v1 in `FEASIBILITY.md` (18–28 MB WASM, no-remote-code policy, `espeak-ng` GPL-3.0). `SpeechEngine` interface preserved for a possible v1.1 localhost-only engine (off by default).
   - Phase 1 alpha complete: quiet Play/Pause + Speed pill, Test voice in Settings, CodeMirror 6 highlights + auto-follow, syntax-aware Markdown extractor + `Intl.Segmenter` sentence splitter, 19/19 Vitest unit tests passing, `npm run verify` clean.
   - Updated `README.md` with per-platform "Tested on" table and `TESTING.md` with Mac + iPhone checklist.

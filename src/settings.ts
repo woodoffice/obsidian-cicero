@@ -1,6 +1,7 @@
 import { App, Notice, Plugin, PluginSettingTab, Setting, SettingDefinitionItem } from 'obsidian';
 import { SpeechEngine, VoiceInfo, VoicePreference, resolveVoice } from './engine/types';
 import { ExtractionOptions } from './text/markdown-extractor';
+import { SPEED_OPTIONS, formatSpeed } from './ui/player-bar';
 
 export type HighlightStyle = 'sentence-word' | 'sentence' | 'off';
 
@@ -88,7 +89,7 @@ export class CiceroSettingTab extends PluginSettingTab {
       },
       {
         name: 'Reading speed',
-        desc: 'Playback speed multiplier (0.5× to 2.0×).',
+        desc: 'Playback speed multiplier (0.5× to 3.0×).',
         render: setting => this.configureSpeedSetting(setting),
       },
       {
@@ -152,7 +153,7 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.configureSpeedSetting(
       new Setting(containerEl)
         .setName('Reading speed')
-        .setDesc('Playback speed multiplier (0.5× to 2.0×).'),
+        .setDesc('Playback speed multiplier (0.5× to 3.0×).'),
     );
 
     this.configureHighlightSetting(
@@ -263,15 +264,19 @@ export class CiceroSettingTab extends PluginSettingTab {
   }
 
   private configureSpeedSetting(setting: Setting): void {
-    setting.addSlider(slider => {
-      slider
-        .setLimits(0.5, 2.0, 0.05)
-        .setValue(this.host.settings.speed)
-        .onChange(async value => {
-          this.host.settings.speed = value;
-          this.host.applyRateChange(value);
+    setting.addDropdown(drop => {
+      for (const rate of SPEED_OPTIONS) {
+        drop.addOption(String(rate), formatSpeed(rate));
+      }
+      drop.setValue(String(this.host.settings.speed));
+      drop.onChange(async value => {
+        const parsed = Number.parseFloat(value);
+        if (Number.isFinite(parsed)) {
+          this.host.settings.speed = parsed;
+          this.host.applyRateChange(parsed);
           await this.host.saveSettings();
-        });
+        }
+      });
     });
   }
 
