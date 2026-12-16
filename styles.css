@@ -1,0 +1,51 @@
+.cicero-diag-note {
+  color: var(--text-muted);
+  margin-top: 0;
+}
+
+.cicero-diag-section {
+  margin-top: 12px;
+}
+
+.cicero-diag-section h3 {
+  margin: 0 0 6px;
+  font-size: var(--font-ui-medium);
+}
+
+.cicero-diag-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--font-ui-small);
+}
+
+.cicero-diag-meta {
+  margin: 0 0 8px;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.cicero-diag-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cicero-diag-select {
+  flex: 1 1 220px;
+  max-width: 100%;
+}
+
+.cicero-diag-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cicero-diag-log {
+  width: 100%;
+  margin-top: 8px;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  resize: vertical;
+}
