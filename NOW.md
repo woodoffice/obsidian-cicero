@@ -1,15 +1,19 @@
 # Now
 
 ## State
-- **Phase:** Phase 0 (feasibility diagnostic — macOS tested, iOS pending)
-- **Plugin version:** `0.0.1` (installed in `.review/Cicero Phase 0/` and `/Users/wyld/Documents/Atlas/.obsidian/plugins/cicero/`)
+- **Phase:** Phase 1 alpha (`0.1.0`, macOS desktop-first; `isDesktopOnly: true`)
 - **Completed:**
-  - Verified `cicero` is not taken in the Obsidian community plugin catalog.
-  - Built, verified (`npm run verify`), and installed Phase 0 diagnostic plugin.
-  - Recorded macOS Obsidian Desktop test results in `FEASIBILITY.md`:
-    - Engine A: 185 local voices sync, 5 Enhanced/Premium Apple voices visible, word-level `onboundary` accurate, `pause()`/`resume()`/`cancel()` clean, latency 2–45ms.
-    - Engine B probe: `WebGPU` adapter available and `SharedArrayBuffer` present on macOS Desktop.
-    - Quality bar noted: Apple Premium voices are the minimum acceptable quality floor.
+  - Phase 0 macOS desktop verification (`FEASIBILITY.md`).
+  - Phase 1 alpha implementation:
+    - `SpeechEngine` interface + `WebSpeechEngine` (`src/engine/`).
+    - Session-ID `PlaybackController` state machine (`src/playback/controller.ts`).
+    - Syntax-aware Markdown extractor with exact source-position map (`src/text/markdown-extractor.ts`).
+    - `Intl.Segmenter` sentence splitter with fallback & length bounds (`src/text/segmenter.ts`).
+    - CodeMirror 6 sentence + word highlight decorations with auto-follow & reduced-motion support (`src/editor/highlight-extension.ts`).
+    - Compact bottom player bar with transport, speed, voice, progress (`Sentence N of M`), and mid-read edit banner (`src/ui/player-bar.ts`).
+    - Commands, editor context menu, ribbon entry, and minimal Settings tab (`src/main.ts`, `src/settings.ts`).
+    - Vitest unit suite (`test/*.test.ts`) and `TESTING.md` real-device checklist.
+  - Installed into `.review/Cicero Test/` and `/Users/wyld/Documents/Atlas/.obsidian/plugins/cicero/`.
 
 ## Next action
-- Run the 2-minute diagnostic test on **iPhone (iOS)** (and optionally macOS offline / app-switch / screen-lock), update `FEASIBILITY.md`, and confirm the Phase 1 architecture before starting Phase 1.
+- Run through `TESTING.md` in Atlas on macOS, polish any rough edges from real use, then revisit iPhone/iOS support after the Mac release.
