@@ -308,49 +308,32 @@ export class CiceroSettingTab extends PluginSettingTab {
   }
 
   private renderBetterVoices(setting: Setting): void {
-    setting.settingEl.addClass('cicero-setting-block', 'cicero-better-voices-row');
-    setting.infoEl.empty();
-    setting.controlEl.remove();
+    setting.settingEl.addClass('cicero-better-voices-row');
+    setting.setName('Better voices');
+    setting.setDesc(
+      createFragment(frag => {
+        frag.appendText('Apple offers free Enhanced and Premium voices. Download them in your device settings.');
+        frag.createDiv({ cls: 'cicero-better-voices-steps', text: downloadInstructions() });
+      }),
+    );
 
-    const box = setting.infoEl.createDiv({ cls: 'cicero-better-voices' });
-    box.createDiv({ cls: 'cicero-better-voices-title', text: 'Better voices' });
-    box.createEl('p', {
-      cls: 'cicero-better-voices-body',
-      text: 'Apple offers free Enhanced and Premium voices. Download them in your device settings.',
-    });
-
-    const details = box.createEl('details', { cls: 'cicero-voice-help' });
-    details.createEl('summary', { cls: 'cicero-voice-help-summary', text: 'How to download' });
-    details.createEl('p', { cls: 'cicero-voice-help-body', text: downloadInstructions() });
-    details.createEl('p', {
-      cls: 'cicero-voice-help-body',
-      text: 'Not every installed voice is available to Cicero. If a new voice does not appear after refreshing, restart Obsidian.',
-    });
-
-    const actions = box.createDiv({ cls: 'cicero-better-voices-actions' });
     if (Platform.isMacOS) {
       // Obsidian does not open system settings links from plugins, so link Apple's guide instead.
-      actions.createEl('a', {
-        cls: 'cicero-download-link external-link',
-        text: 'Download voices ↗',
-        href: 'https://support.apple.com/guide/mac-help/mchlp2290/mac',
-        attr: { target: '_blank', rel: 'noopener' },
-      });
+      setting.addButton(button =>
+        button.setButtonText('Download voices ↗').onClick(() => {
+          window.open('https://support.apple.com/guide/mac-help/mchlp2290/mac');
+        }),
+      );
     }
 
-    const refreshBtn = actions.createEl('button', {
-      cls: 'cicero-refresh-btn',
-      attr: { type: 'button', 'aria-label': 'Refresh voices', title: 'Refresh voices' },
-    });
-    const iconSpan = refreshBtn.createSpan({ cls: 'cicero-refresh-icon' });
-    setIcon(iconSpan, 'refresh-cw');
-    refreshBtn.createSpan({ text: 'Refresh voices' });
-    refreshBtn.addEventListener('click', () => {
-      const updated = this.host.refreshVoices();
-      this.repopulate(updated);
-      const better = updated.filter(v => v.quality !== 'unknown').length;
-      new Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
-    });
+    setting.addButton(button =>
+      button.setButtonText('Refresh voices').onClick(() => {
+        const updated = this.host.refreshVoices();
+        this.repopulate(updated);
+        const better = updated.filter(v => v.quality !== 'unknown').length;
+        new Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
+      }),
+    );
   }
 
   private repopulate(voices: VoiceInfo[]): void {
@@ -496,10 +479,10 @@ export class CiceroSettingTab extends PluginSettingTab {
 
 function downloadInstructions(): string {
   if (Platform.isIosApp) {
-    return 'Open Settings → Accessibility → Read & Speak → Voices (Spoken Content on iOS and iPadOS 18 and earlier, or search Settings for "Voices"). Choose a language, download a voice marked Enhanced or Premium, then refresh voices here.';
+    return 'Settings → Accessibility → Read & Speak → Voices (Spoken Content on iOS 18 and earlier). Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.';
   }
   if (Platform.isMacOS) {
-    return 'Open System Settings → Accessibility → Read & Speak (Spoken Content on macOS 15 and earlier) → System voice → Manage Voices. Download a voice marked Enhanced or Premium, then refresh voices here. You do not need to make it your system voice.';
+    return 'System Settings → Accessibility → Read & Speak (Spoken Content on macOS 15 and earlier) → System voice → Manage Voices. Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.';
   }
   return 'Install voices in your system speech settings, then refresh voices here.';
 }

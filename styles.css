@@ -221,92 +221,10 @@
   box-shadow: none;
 }
 
-.cicero-better-voices-row {
-  padding-top: 4px;
-  padding-bottom: 12px;
-}
-
-.cicero-better-voices {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 100%;
-}
-
-.cicero-better-voices-title {
-  font-size: var(--font-ui-small);
-  color: var(--text-normal);
-}
-
-.cicero-better-voices-body {
-  margin: 0;
+.cicero-better-voices-steps {
+  margin-top: 6px;
   font-size: var(--font-ui-smaller);
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.cicero-better-voices-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.cicero-download-link {
-  font-size: var(--font-ui-smaller);
-}
-
-.cicero-voice-help {
-  font-size: var(--font-ui-smaller);
-  color: var(--text-muted);
-}
-
-.cicero-voice-help-summary {
-  cursor: pointer;
-  color: var(--text-muted);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  list-style: none;
-}
-
-.cicero-voice-help-summary:hover {
-  color: var(--text-normal);
-}
-
-.cicero-voice-help-body {
-  margin: 8px 0 0;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.cicero-refresh-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  font-size: var(--font-ui-smaller);
-  color: var(--text-muted);
-  background: transparent;
-  border: none;
-  border-radius: var(--radius-s);
-  box-shadow: none;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.cicero-refresh-btn:hover {
-  color: var(--text-normal);
-  background: var(--background-modifier-hover);
-}
-
-.cicero-refresh-icon {
-  display: inline-flex;
-  align-items: center;
-}
-
-.cicero-refresh-icon svg {
-  width: 14px;
-  height: 14px;
+  color: var(--text-faint);
 }
 
 .cicero-mono-select {
@@ -350,8 +268,7 @@
   height: 14px;
 }
 
-.is-mobile .cicero-preview-btn,
-.is-mobile .cicero-refresh-btn {
+.is-mobile .cicero-preview-btn {
   min-height: 44px;
   min-width: 44px;
 }

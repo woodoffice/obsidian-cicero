@@ -1835,44 +1835,29 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     this.previewInputEl = input;
   }
   renderBetterVoices(setting) {
-    setting.settingEl.addClass("cicero-setting-block", "cicero-better-voices-row");
-    setting.infoEl.empty();
-    setting.controlEl.remove();
-    const box = setting.infoEl.createDiv({ cls: "cicero-better-voices" });
-    box.createDiv({ cls: "cicero-better-voices-title", text: "Better voices" });
-    box.createEl("p", {
-      cls: "cicero-better-voices-body",
-      text: "Apple offers free Enhanced and Premium voices. Download them in your device settings."
-    });
-    const details = box.createEl("details", { cls: "cicero-voice-help" });
-    details.createEl("summary", { cls: "cicero-voice-help-summary", text: "How to download" });
-    details.createEl("p", { cls: "cicero-voice-help-body", text: downloadInstructions() });
-    details.createEl("p", {
-      cls: "cicero-voice-help-body",
-      text: "Not every installed voice is available to Cicero. If a new voice does not appear after refreshing, restart Obsidian."
-    });
-    const actions = box.createDiv({ cls: "cicero-better-voices-actions" });
+    setting.settingEl.addClass("cicero-better-voices-row");
+    setting.setName("Better voices");
+    setting.setDesc(
+      createFragment((frag) => {
+        frag.appendText("Apple offers free Enhanced and Premium voices. Download them in your device settings.");
+        frag.createDiv({ cls: "cicero-better-voices-steps", text: downloadInstructions() });
+      })
+    );
     if (import_obsidian2.Platform.isMacOS) {
-      actions.createEl("a", {
-        cls: "cicero-download-link external-link",
-        text: "Download voices \u2197",
-        href: "https://support.apple.com/guide/mac-help/mchlp2290/mac",
-        attr: { target: "_blank", rel: "noopener" }
-      });
+      setting.addButton(
+        (button) => button.setButtonText("Download voices \u2197").onClick(() => {
+          window.open("https://support.apple.com/guide/mac-help/mchlp2290/mac");
+        })
+      );
     }
-    const refreshBtn = actions.createEl("button", {
-      cls: "cicero-refresh-btn",
-      attr: { type: "button", "aria-label": "Refresh voices", title: "Refresh voices" }
-    });
-    const iconSpan = refreshBtn.createSpan({ cls: "cicero-refresh-icon" });
-    (0, import_obsidian2.setIcon)(iconSpan, "refresh-cw");
-    refreshBtn.createSpan({ text: "Refresh voices" });
-    refreshBtn.addEventListener("click", () => {
-      const updated = this.host.refreshVoices();
-      this.repopulate(updated);
-      const better = updated.filter((v) => v.quality !== "unknown").length;
-      new import_obsidian2.Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
-    });
+    setting.addButton(
+      (button) => button.setButtonText("Refresh voices").onClick(() => {
+        const updated = this.host.refreshVoices();
+        this.repopulate(updated);
+        const better = updated.filter((v) => v.quality !== "unknown").length;
+        new import_obsidian2.Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
+      })
+    );
   }
   repopulate(voices) {
     this.populateLanguages(voices);
@@ -1992,10 +1977,10 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
 };
 function downloadInstructions() {
   if (import_obsidian2.Platform.isIosApp) {
-    return 'Open Settings \u2192 Accessibility \u2192 Read & Speak \u2192 Voices (Spoken Content on iOS and iPadOS 18 and earlier, or search Settings for "Voices"). Choose a language, download a voice marked Enhanced or Premium, then refresh voices here.';
+    return "Settings \u2192 Accessibility \u2192 Read & Speak \u2192 Voices (Spoken Content on iOS 18 and earlier). Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.";
   }
   if (import_obsidian2.Platform.isMacOS) {
-    return "Open System Settings \u2192 Accessibility \u2192 Read & Speak (Spoken Content on macOS 15 and earlier) \u2192 System voice \u2192 Manage Voices. Download a voice marked Enhanced or Premium, then refresh voices here. You do not need to make it your system voice.";
+    return "System Settings \u2192 Accessibility \u2192 Read & Speak (Spoken Content on macOS 15 and earlier) \u2192 System voice \u2192 Manage Voices. Not every voice is available to Cicero; restart Obsidian if a new voice does not appear.";
   }
   return "Install voices in your system speech settings, then refresh voices here.";
 }
