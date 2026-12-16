@@ -1,9 +1,10 @@
 # Now
 
 ## State
-- **Phase:** Phase 1 alpha (`0.1.0`, Engine A only — Web Speech, zero runtime deps, MIT-clean)
+- **Phase:** `0.2.0` ready on main, untagged (Engine A only — Web Speech, zero runtime deps, MIT-clean). `0.1.0` tagged and released.
 - **Platforms:** macOS verified; `isDesktopOnly: true` until iPhone testing passes (Windows/Android untested, not claimed).
 - **Completed:**
+  - 0.2.0: Better voices section (Apple guide link on Mac, menu paths per OS, refresh on window focus and on `voiceschanged`), voice dropdown grouped Premium / Enhanced / Other voices, quality inferred only from name suffix (else unknown), strict local voice selection (no remote or cross-language fallback, install message instead), hidden `narrationChunking` setting with a `devTools`-gated comparison command, measurements and `say` verdict in `docs/FEASIBILITY.md` §6, two-minute iPhone/iPad check in `docs/TESTING.md` §0.
   - Refined Settings into three WOOD OFFICE sections (Voice, Reading, Content) with dynamic Language filter, clean voice display names (`Serena — Premium`), single-button Voice preview, expandable Download more voices + compact Refresh, discrete Reading speed (`0.5×–3.0×`), positively framed Content toggles (Headings, Properties, Code, Tables) with safe `skip*` migration, and quiet privacy footer.
   - Refined reading player to WOOD OFFICE top-of-note toolbar (`Play/Pause · Prev · Next · Speed dropdown — N / M · Close`), discrete speeds `0.5×–3.0×` with tabular monospace numerals, click-progress to resume auto-follow, and seamless live-edit reconciliation.
   - Applied Claude peer review fixes: `cancel() → resume()` Chromium workaround, local-only voice filtering, documented CodeMirror `ViewPlugin` replacing `editor.cm`, stop/detach on `file-open` / `active-leaf-change`, accurate `docs/FEASIBILITY.md` figures, and `isDesktopOnly: true`.
@@ -14,4 +15,4 @@
   - Release prep: README replaced with final WOOD OFFICE copy and cover (`images/cicero.png`), manifest description set to the directory copy, `checks.yml` added, attest action SHA corrected, docs moved to `docs/`, reading no longer stops when a sidebar or settings pane takes focus. Published to github.com/woodoffice/obsidian-cicero (no tag yet).
 
 ## Next action
-- Tag `0.1.0` and submit to the Community directory. Then test on iPhone in Atlas using `docs/TESTING.md`, record iPhone results in `docs/FEASIBILITY.md`, and only then set `isDesktopOnly` to false in a later release.
+- Stanley: listening test of narration chunking (Atlas has `devTools` on), then tag `0.2.0`. Run `docs/TESTING.md` §0 on iPhone and iPad; only then set `isDesktopOnly` to false.

@@ -1,4 +1,4 @@
-export type VoiceQuality = 'premium' | 'enhanced' | 'standard';
+export type VoiceQuality = 'premium' | 'enhanced' | 'unknown';
 
 export interface VoiceInfo {
   id: string;
@@ -23,8 +23,8 @@ export interface EngineCapabilities {
 
 export interface SpeakRequest {
   text: string;
-  voiceId: string | null;
-  lang?: string;
+  /** Required: engines must refuse to speak without a verified local voice. */
+  voiceId: string;
   rate: number;
 }
 
@@ -51,17 +51,20 @@ export interface SpeechEngine {
   dispose(): void;
 }
 
-export function classifyVoiceQuality(name: string, id: string): VoiceQuality {
-  const combined = `${name} ${id}`;
-  if (/\bpremium\b/i.test(combined)) return 'premium';
-  if (/\benhanced\b/i.test(combined)) return 'enhanced';
-  return 'standard';
+/**
+ * Quality is inferred only from an explicit "(Premium)" or "(Enhanced)" suffix in the
+ * voice name. Anything else is unknown: Web Speech exposes no quality field.
+ */
+export function classifyVoiceQuality(name: string): VoiceQuality {
+  if (/\(\s*premium\s*\)\s*$/i.test(name)) return 'premium';
+  if (/\(\s*enhanced\s*\)\s*$/i.test(name)) return 'enhanced';
+  return 'unknown';
 }
 
 const QUALITY_RANK: Record<VoiceQuality, number> = {
   premium: 0,
   enhanced: 1,
-  standard: 2,
+  unknown: 2,
 };
 
 export function sortVoices(voices: VoiceInfo[]): VoiceInfo[] {
@@ -75,50 +78,55 @@ export function sortVoices(voices: VoiceInfo[]): VoiceInfo[] {
   });
 }
 
-export function resolveVoice(voices: VoiceInfo[], preference: VoicePreference): VoiceInfo | null {
-  if (voices.length === 0) return null;
+function sameLang(a: string, b: string): boolean {
+  return a.replace('_', '-').toLowerCase() === b.replace('_', '-').toLowerCase();
+}
 
-  // 1. Exact persisted voice ID (voiceURI)
-  if (preference.voiceId) {
-    const byId = voices.find(v => v.id === preference.voiceId);
-    if (byId) return byId;
+function baseLang(tag: string): string {
+  return tag.replace('_', '-').split('-')[0].toLowerCase();
+}
+
+/**
+ * Picks a verified local voice, or null. Never returns a remote voice and never
+ * substitutes another language or dialect for an explicit preference.
+ *
+ * - Saved voice: exact id, then exact name in the same dialect, then the best
+ *   voice in the same dialect.
+ * - No saved voice: the best voice for the app locale (or the system default
+ *   voice's dialect), then the same language, then the system default voice.
+ */
+export function resolveVoice(
+  voices: VoiceInfo[],
+  preference: VoicePreference,
+  fallbackLocale = '',
+): VoiceInfo | null {
+  const local = sortVoices(voices.filter(v => v.localService));
+  if (local.length === 0) return null;
+
+  const hasPreference = Boolean(preference.voiceId || preference.voiceName || preference.voiceLang);
+  if (hasPreference) {
+    if (preference.voiceId) {
+      const byId = local.find(v => v.id === preference.voiceId);
+      if (byId) return byId;
+    }
+    if (!preference.voiceLang) return null;
+    if (preference.voiceName) {
+      const lowerName = preference.voiceName.toLowerCase();
+      const byName = local.find(
+        v => v.name.toLowerCase() === lowerName && sameLang(v.lang, preference.voiceLang),
+      );
+      if (byName) return byName;
+    }
+    return local.find(v => sameLang(v.lang, preference.voiceLang)) ?? null;
   }
 
-  // 2. Exact name + language fallback
-  if (preference.voiceName && preference.voiceLang) {
-    const lowerName = preference.voiceName.toLowerCase();
-    const lowerLang = preference.voiceLang.toLowerCase();
-    const byNameLang = voices.find(
-      v => v.name.toLowerCase() === lowerName && v.lang.toLowerCase() === lowerLang,
-    );
-    if (byNameLang) return byNameLang;
+  const systemDefault = local.find(v => v.isDefault) ?? null;
+  const locale = fallbackLocale || systemDefault?.lang || '';
+  if (locale) {
+    const byDialect = local.find(v => sameLang(v.lang, locale));
+    if (byDialect) return byDialect;
+    const byBase = local.find(v => baseLang(v.lang) === baseLang(locale));
+    if (byBase) return byBase;
   }
-
-  // 3. Name-only fallback
-  if (preference.voiceName) {
-    const lowerName = preference.voiceName.toLowerCase();
-    const byName = voices.find(v => v.name.toLowerCase() === lowerName);
-    if (byName) return byName;
-  }
-
-  // 4. Language fallback (preferring Premium/Enhanced)
-  if (preference.voiceLang) {
-    const sorted = sortVoices(voices);
-    const exactLang = preference.voiceLang.toLowerCase();
-    const baseLang = exactLang.split('-')[0];
-    const byExactLang = sorted.find(v => v.lang.toLowerCase() === exactLang);
-    if (byExactLang) return byExactLang;
-    const byBaseLang = sorted.find(v => v.lang.toLowerCase().startsWith(`${baseLang}-`) || v.lang.toLowerCase() === baseLang);
-    if (byBaseLang) return byBaseLang;
-  }
-
-  // 5. Default fallback: prefer local Premium/Enhanced English, then system default, then first voice
-  const sorted = sortVoices(voices);
-  const topLocal = sorted.find(v => v.localService && (v.quality === 'premium' || v.quality === 'enhanced'));
-  if (topLocal) return topLocal;
-
-  const sysDefault = voices.find(v => v.isDefault);
-  if (sysDefault) return sysDefault;
-
-  return sorted[0];
+  return systemDefault;
 }

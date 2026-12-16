@@ -1,6 +1,7 @@
 import { SpeechEngine, VoiceInfo, VoicePreference, resolveVoice } from '../engine/types';
 import { ExtractedSpeech, SourceRange, mapSpeechRangeToSource } from '../text/markdown-extractor';
 import { SpeechSegment } from '../text/segmenter';
+import type { NarrationChunking } from '../settings-helpers';
 
 export type PlaybackState = 'idle' | 'starting' | 'playing' | 'paused' | 'completed' | 'error';
 
@@ -31,6 +32,20 @@ export interface StartSessionParams {
   voicePreference: VoicePreference;
 }
 
+/**
+ * How many sentences go into one utterance. Highlighting, controls and reading
+ * position always stay sentence-based; only the speech request is grouped.
+ */
+
+const GROUP_MAX_SENTENCES = 3;
+const GROUP_MAX_CHARS = 600;
+const PARAGRAPH_MAX_CHARS = 1500;
+
+export interface PlaybackControllerOptions {
+  /** Locale used to pick a voice only when the user has not chosen one. */
+  fallbackLocale?: string;
+}
+
 export type ReconcileResult = 'ignored' | 'reconciled' | 'paused' | 'stopped';
 
 type SnapshotListener = (snapshot: PlaybackSnapshot) => void;
@@ -55,8 +70,24 @@ export class PlaybackController {
   private activeVoice: VoiceInfo | null = null;
   private errorMessage: string | null = null;
 
-  constructor(engine: SpeechEngine) {
+  private chunking: NarrationChunking = 'sentence';
+  private readonly fallbackLocale: string;
+
+  constructor(engine: SpeechEngine, options: PlaybackControllerOptions = {}) {
     this.engine = engine;
+    this.fallbackLocale = options.fallbackLocale ?? '';
+  }
+
+  setChunking(mode: NarrationChunking): void {
+    this.chunking = mode;
+  }
+
+  getChunking(): NarrationChunking {
+    return this.chunking;
+  }
+
+  private resolveActiveVoice(): VoiceInfo | null {
+    return resolveVoice(this.engine.getVoices(), this.voicePreference, this.fallbackLocale);
   }
 
   getSnapshot(): PlaybackSnapshot {
@@ -100,7 +131,7 @@ export class PlaybackController {
     this.segments = params.segments;
     this.rate = params.rate;
     this.voicePreference = { ...params.voicePreference };
-    this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    this.activeVoice = this.resolveActiveVoice();
     this.wordRange = null;
     this.highlightValid = true;
     this.needsRestartOnResume = false;
@@ -234,7 +265,7 @@ export class PlaybackController {
 
   setVoice(preference: VoicePreference): void {
     this.voicePreference = { ...preference };
-    this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    this.activeVoice = this.resolveActiveVoice();
     if (this.state === 'playing' || this.state === 'starting') {
       this.speakCurrent();
     } else if (this.state === 'paused') {
@@ -332,14 +363,22 @@ export class PlaybackController {
     this.errorMessage = null;
     this.emit();
 
-    const voice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    const voice = this.resolveActiveVoice();
     this.activeVoice = voice;
+
+    const chunkStart = this.currentIndex;
+    const chunkEnd = this.findChunkEnd(chunkStart);
+    const lastSegment = this.segments[chunkEnd];
+    const chunkSpeechStart = segment.speechStart;
+    const chunkText =
+      chunkEnd === chunkStart || !this.extracted
+        ? segment.text
+        : this.extracted.text.slice(chunkSpeechStart, lastSegment.speechEnd);
 
     this.engine.speak(
       {
-        text: segment.text,
-        voiceId: voice?.id ?? null,
-        lang: voice?.lang,
+        text: chunkText,
+        voiceId: voice?.id ?? '',
         rate: this.rate,
       },
       {
@@ -351,10 +390,19 @@ export class PlaybackController {
         onBoundary: (kind, charIndex, charLength) => {
           if (!this.isCurrent(activeSession, activeToken)) return;
           if (kind !== 'word' || !this.extracted) return;
-          const length = charLength > 0 ? charLength : this.inferWordLength(segment.text, charIndex);
+          const length = charLength > 0 ? charLength : this.inferWordLength(chunkText, charIndex);
           if (length <= 0) return;
-          const speechStart = segment.speechStart + charIndex;
+          const speechStart = chunkSpeechStart + charIndex;
           const speechEnd = speechStart + length;
+          // Within a grouped utterance, move the sentence highlight with the spoken word.
+          let sentence = chunkStart;
+          for (let i = chunkEnd; i > chunkStart; i -= 1) {
+            if (speechStart >= this.segments[i].speechStart) {
+              sentence = i;
+              break;
+            }
+          }
+          this.currentIndex = sentence;
           const mapped = mapSpeechRangeToSource(this.extracted, speechStart, speechEnd);
           if (mapped) {
             this.wordRange = mapped;
@@ -373,8 +421,8 @@ export class PlaybackController {
         },
         onEnd: () => {
           if (!this.isCurrent(activeSession, activeToken)) return;
-          if (this.currentIndex + 1 < this.segments.length) {
-            this.currentIndex += 1;
+          if (chunkEnd + 1 < this.segments.length) {
+            this.currentIndex = chunkEnd + 1;
             this.speakCurrent();
           } else {
             this.state = 'completed';
@@ -397,6 +445,24 @@ export class PlaybackController {
         },
       },
     );
+  }
+
+  /** Last sentence index of the utterance that starts at `start`. */
+  private findChunkEnd(start: number): number {
+    if (this.chunking === 'sentence' || !this.extracted) return start;
+    const maxSentences = this.chunking === 'group' ? GROUP_MAX_SENTENCES : Number.POSITIVE_INFINITY;
+    const maxChars = this.chunking === 'group' ? GROUP_MAX_CHARS : PARAGRAPH_MAX_CHARS;
+    const text = this.extracted.text;
+    const first = this.segments[start];
+    let end = start;
+    while (end + 1 < this.segments.length && end - start + 1 < maxSentences) {
+      const next = this.segments[end + 1];
+      // Block breaks (paragraphs, headings, list items) always end an utterance.
+      if (text.slice(this.segments[end].speechEnd, next.speechStart).includes('\n')) break;
+      if (next.speechEnd - first.speechStart > maxChars) break;
+      end += 1;
+    }
+    return end;
   }
 
   private isCurrent(sessionId: number, token: number): boolean {

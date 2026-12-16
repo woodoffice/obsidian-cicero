@@ -48,9 +48,9 @@ describe('settings migration and helpers', () => {
     const voices: VoiceInfo[] = [
       { id: 'Serena (Premium)', name: 'Serena (Premium)', lang: 'en-GB', localService: true, isDefault: false, quality: 'premium' },
       { id: 'Ava (Premium)', name: 'Ava (Premium)', lang: 'en-US', localService: true, isDefault: false, quality: 'premium' },
-      { id: 'Alva', name: 'Alva', lang: 'sv-SE', localService: true, isDefault: false, quality: 'standard' },
+      { id: 'Alva', name: 'Alva', lang: 'sv-SE', localService: true, isDefault: false, quality: 'unknown' },
       { id: 'Daniel (Enhanced)', name: 'Daniel (Enhanced)', lang: 'en-GB', localService: true, isDefault: false, quality: 'enhanced' },
-      { id: 'Eddy', name: 'Eddy (English (United States))', lang: 'en-US', localService: true, isDefault: false, quality: 'standard' },
+      { id: 'Eddy', name: 'Eddy (English (United States))', lang: 'en-US', localService: true, isDefault: false, quality: 'unknown' },
     ];
 
     const languages = buildLanguageOptions(voices);

@@ -113,3 +113,37 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 2. **Broken `pause()` / `resume()` on iOS or Electron:** If `speechSynthesis.pause()` is unreliable on either platform, Phase 1 can implement pause cleanly at the **sentence-queue level** (cancel current utterance on pause, restart current sentence on resume) as a fallback.
 3. **Stale callbacks after `cancel()`:** Web Speech frequently fires `onerror("interrupted")` or `onend` asynchronously after `cancel()`. Mitigation: strict session-ID tracking in the Phase 1 state machine.
 4. **Minimum Obsidian version:** Recommend **`1.5.0`** (ships Electron / Chromium and iOS WebKit with `Intl.Segmenter`, CodeMirror 6, and modern CSS safe-area variables; we can raise to `1.6.0+` if needed during Phase 1).
+
+---
+
+## 6. 0.2.0 findings (macOS 27.0, Obsidian desktop, 16 December 2026)
+
+### Voice catalogue: Web Speech vs `say`
+- `speechSynthesis.getVoices()` in Obsidian returns 185 voices, all `localService: true`. Enhanced or Premium by name: **Jamie (Premium)** and **Serena (Premium)** (en-GB), **Ava (Premium)** and **Zoe (Premium)** (en-US), **Daniel (Enhanced)** (en-GB). Swedish: **Alva** only (no Enhanced or Premium installed on this Mac).
+- `say -v '?'` lists 196 entries. The extra entries are not better voices: they are duplicate names for super-compact variants of Alva, Daniel and Samantha (`com.apple.voice.super-compact.*`, lower quality) and two Personal Voice entries. Siri voices (`com.apple.siri.natural.*`) are visible to AVFoundation but not to `say` or Web Speech, and are out of scope.
+- Every Enhanced or Premium voice `say` can use is already available through Web Speech. A `say` engine would add no voice, so there is no audio to compare. **Verdict: do not build a `say` engine.** It would also lose word-boundary events, complicate pause and highlighting, and need child-process code and README disclosure.
+- Downloaded voices appear in Web Speech without being set as the system voice. Obsidian does not open `x-apple.systempreferences:` links from plugin code (`window.open` and anchors both tested), so Settings links Apple's guide and shows the menu path instead.
+
+### Voice selection (privacy)
+- The engine refuses to speak unless the request names a verified local voice. It never leaves `utterance.voice` unset, so the platform can never pick a remote voice.
+- A saved voice falls back only to another voice in the same dialect. Without a saved voice, Cicero uses the app locale (dialect, then language), then the system default voice. Otherwise it shows install instructions.
+- Offline reading: not yet tested with networking disabled (all voices report `localService: true`). On the checklist.
+
+### Narration chunking (one sentence vs groups vs paragraph)
+Measured in Obsidian with the same 4-sentence passage, rate 1.0:
+
+| Voice | Mode | Utterances | Word events | Total |
+|---|---|---|---|---|
+| Jamie (Premium) | sentence | 4 | 35/35 | 12.32 s |
+| | up to 3 sentences | 2 | 35/35 | 12.03 s |
+| | paragraph | 1 | 35/35 | 11.95 s |
+| Daniel (Enhanced) | sentence | 4 | 35/35 | 13.24 s |
+| | up to 3 sentences | 2 | 35/35 | 12.59 s |
+| | paragraph | 1 | 35/35 | 12.54 s |
+
+- Event gaps between utterances are 1–2 ms. Sentence-per-utterance adds about 0.1–0.25 s of silence per sentence join, and each sentence starts with fresh intonation. Whether that sounds less natural is a listening call.
+- Word boundaries fired for every word in every mode, so grouped utterances keep accurate word and sentence highlighting: the sentence highlight follows the spoken word.
+- A single 1,387-character utterance (73 s, Jamie) finished with all 247 word events. No cutoff.
+- Grouped modes keep previous, next, repeat, speed changes and reading position sentence-based: they restart from the current sentence. Groups never cross a paragraph, heading or list item, and are capped at 600 (group) and 1,500 (paragraph) characters.
+- Risk: a voice that fires no word events would keep the sentence highlight on the first sentence of a group.
+- **Default stays one sentence per utterance** until a listening test says otherwise. To compare, set `"devTools": true` in the plugin's `data.json`, reload, and run **Cicero: Developer: cycle narration chunking**.

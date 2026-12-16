@@ -10,6 +10,10 @@ export function formatSpeed(rate: number): string {
 
 export type HighlightStyle = 'sentence-word' | 'sentence' | 'off';
 
+/** Sentences per utterance. Not shown in settings; see docs/FEASIBILITY.md. */
+export type NarrationChunking = 'sentence' | 'group' | 'paragraph';
+export const NARRATION_CHUNKING_OPTIONS: NarrationChunking[] = ['sentence', 'group', 'paragraph'];
+
 export interface CiceroSettings {
   voiceId: string;
   voiceName: string;
@@ -21,6 +25,9 @@ export interface CiceroSettings {
   readProperties: boolean;
   readCode: boolean;
   readTables: boolean;
+  narrationChunking: NarrationChunking;
+  /** Enables developer commands, such as comparing narration chunking. Set by hand in data.json. */
+  devTools: boolean;
 }
 
 export interface LegacyCiceroSettings extends Partial<CiceroSettings> {
@@ -40,6 +47,8 @@ export const DEFAULT_SETTINGS: CiceroSettings = {
   readProperties: false,
   readCode: false,
   readTables: false,
+  narrationChunking: 'sentence',
+  devTools: false,
 };
 
 export function normalizeSpeed(rate: unknown): number {
@@ -105,6 +114,10 @@ export function migrateSettings(saved: LegacyCiceroSettings | null | undefined):
     readProperties,
     readCode,
     readTables,
+    narrationChunking: NARRATION_CHUNKING_OPTIONS.includes(saved.narrationChunking as NarrationChunking)
+      ? (saved.narrationChunking as NarrationChunking)
+      : DEFAULT_SETTINGS.narrationChunking,
+    devTools: saved.devTools === true,
   };
 }
 
@@ -220,4 +233,9 @@ const PREVIEW_SAMPLES: Record<string, string> = {
 export function getPreviewSampleForLanguage(langTag: string): string {
   const base = langTag.replace('_', '-').split('-')[0].toLowerCase();
   return PREVIEW_SAMPLES[base] ?? PREVIEW_SAMPLES.en;
+}
+
+/** The app's display language, used to pick a voice only before the user has chosen one. */
+export function appLocale(): string {
+  return typeof navigator !== 'undefined' && navigator.language ? navigator.language : '';
 }

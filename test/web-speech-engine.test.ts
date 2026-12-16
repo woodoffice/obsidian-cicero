@@ -75,4 +75,39 @@ describe('WebSpeechEngine', () => {
 
     engine.dispose();
   });
+
+  it('refuses to speak without a verified local voice', () => {
+    const spoken: FakeUtterance[] = [];
+    const fakeVoices = [
+      { name: 'Cloud Voice', lang: 'en-US', voiceURI: 'Cloud Voice', localService: false, default: true },
+    ] as SpeechSynthesisVoice[];
+    vi.stubGlobal('window', {
+      speechSynthesis: {
+        getVoices: () => fakeVoices,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        cancel: () => undefined,
+        resume: () => undefined,
+        pause: () => undefined,
+        speak: (u: FakeUtterance) => spoken.push(u),
+      },
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const engine = new WebSpeechEngine();
+    const errors: string[] = [];
+    const callbacks = {
+      onStart: () => undefined,
+      onBoundary: () => undefined,
+      onPause: () => undefined,
+      onResume: () => undefined,
+      onEnd: () => undefined,
+      onError: (code: string) => errors.push(code),
+    };
+    engine.speak({ text: 'Hello.', voiceId: '', rate: 1 }, callbacks);
+    engine.speak({ text: 'Hello.', voiceId: 'Cloud Voice', rate: 1 }, callbacks);
+    expect(spoken).toHaveLength(0);
+    expect(errors).toEqual(['no-local-voice', 'no-local-voice']);
+    engine.dispose();
+  });
 });

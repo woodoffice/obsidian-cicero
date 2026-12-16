@@ -40,9 +40,11 @@ Cicero uses the local voices available on your device. No external speech servic
 
 Choose a language and voice in settings, and listen to a short preview before you begin.
 
-On Apple devices, additional Enhanced and Premium voices can be downloaded through the system's Accessibility settings. Which voices are available to Cicero depends on your device and operating system.
+Apple offers free Enhanced and Premium voices, and they sound noticeably better. Download them on Mac in **System Settings → Accessibility → Read & Speak → System voice → Manage Voices**, then choose **Refresh voices** in Cicero. Cicero lists Premium and Enhanced voices first. Not every installed voice is available to Cicero, and a new voice may need Obsidian to be restarted.
 
-Once the voices are installed and available, reading works offline.
+Cicero only ever speaks with a voice on your device. If no local voice is installed for your language, it tells you how to add one rather than switching to another language or an online voice.
+
+Once the voices are installed, reading works offline.
 
 ## Settings
 

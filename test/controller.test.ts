@@ -381,3 +381,62 @@ describe('PlaybackController', () => {
     expect(controller.getSnapshot().currentIndex).toBe(1);
   });
 });
+
+describe('PlaybackController narration chunking', () => {
+  const pref = { voiceId: 'Ava (Premium)', voiceName: 'Ava (Premium)', voiceLang: 'en-US' };
+  const md = 'One is here. Two is here. Three is here. Four is here.\n\nFive is here.';
+
+  function start(mode: 'sentence' | 'group' | 'paragraph') {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    controller.setChunking(mode);
+    const { extracted, segments } = makeFixture(md);
+    controller.startSession({ filePath: 'n.md', origin: 'note', extracted, segments, rate: 1, voicePreference: pref });
+    return { engine, controller, segments };
+  }
+
+  it('keeps one sentence per utterance by default', () => {
+    const { engine } = start('sentence');
+    expect(engine.latest().request.text).toBe('One is here.');
+  });
+
+  it('groups up to three sentences and continues after the group', () => {
+    const { engine, controller } = start('group');
+    expect(engine.latest().request.text).toBe('One is here. Two is here. Three is here.');
+    engine.latest().callbacks.onEnd();
+    expect(controller.getSnapshot().currentIndex).toBe(3);
+    expect(engine.latest().request.text).toBe('Four is here.');
+  });
+
+  it('never crosses a paragraph break', () => {
+    const { engine, controller } = start('paragraph');
+    expect(engine.latest().request.text).toBe('One is here. Two is here. Three is here. Four is here.');
+    engine.latest().callbacks.onEnd();
+    expect(controller.getSnapshot().currentIndex).toBe(4);
+    expect(engine.latest().request.text).toBe('Five is here.');
+  });
+
+  it('moves the sentence highlight and word range with word boundaries', () => {
+    const { engine, controller, segments } = start('paragraph');
+    const text = engine.latest().request.text;
+    engine.latest().callbacks.onStart();
+    engine.latest().callbacks.onBoundary('word', text.indexOf('Three'), 5);
+    const snap = controller.getSnapshot();
+    expect(snap.currentIndex).toBe(2);
+    expect(snap.wordRange).toEqual({ from: segments[2].sourceStart, to: segments[2].sourceStart + 5 });
+  });
+
+  it('restarts from the current sentence on next, previous and speed change', () => {
+    const { engine, controller } = start('group');
+    const text = engine.latest().request.text;
+    engine.latest().callbacks.onStart();
+    engine.latest().callbacks.onBoundary('word', text.indexOf('Two'), 3);
+    controller.next();
+    expect(engine.latest().request.text).toBe('Three is here. Four is here.');
+    controller.previous();
+    expect(engine.latest().request.text).toBe('Two is here. Three is here. Four is here.');
+    controller.setRate(1.5);
+    expect(engine.latest().request.rate).toBe(1.5);
+    expect(engine.latest().request.text).toBe('Two is here. Three is here. Four is here.');
+  });
+});

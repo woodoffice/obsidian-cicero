@@ -158,16 +158,15 @@ function dispatchHighlight(view, highlight, followRange) {
 }
 
 // src/engine/types.ts
-function classifyVoiceQuality(name, id) {
-  const combined = `${name} ${id}`;
-  if (/\bpremium\b/i.test(combined)) return "premium";
-  if (/\benhanced\b/i.test(combined)) return "enhanced";
-  return "standard";
+function classifyVoiceQuality(name) {
+  if (/\(\s*premium\s*\)\s*$/i.test(name)) return "premium";
+  if (/\(\s*enhanced\s*\)\s*$/i.test(name)) return "enhanced";
+  return "unknown";
 }
 var QUALITY_RANK = {
   premium: 0,
   enhanced: 1,
-  standard: 2
+  unknown: 2
 };
 function sortVoices(voices) {
   return [...voices].sort((a, b) => {
@@ -179,43 +178,44 @@ function sortVoices(voices) {
     return a.name.localeCompare(b.name);
   });
 }
-function resolveVoice(voices, preference) {
-  if (voices.length === 0) return null;
-  if (preference.voiceId) {
-    const byId = voices.find((v) => v.id === preference.voiceId);
-    if (byId) return byId;
+function sameLang(a, b) {
+  return a.replace("_", "-").toLowerCase() === b.replace("_", "-").toLowerCase();
+}
+function baseLang(tag) {
+  return tag.replace("_", "-").split("-")[0].toLowerCase();
+}
+function resolveVoice(voices, preference, fallbackLocale = "") {
+  const local = sortVoices(voices.filter((v) => v.localService));
+  if (local.length === 0) return null;
+  const hasPreference = Boolean(preference.voiceId || preference.voiceName || preference.voiceLang);
+  if (hasPreference) {
+    if (preference.voiceId) {
+      const byId = local.find((v) => v.id === preference.voiceId);
+      if (byId) return byId;
+    }
+    if (!preference.voiceLang) return null;
+    if (preference.voiceName) {
+      const lowerName = preference.voiceName.toLowerCase();
+      const byName = local.find(
+        (v) => v.name.toLowerCase() === lowerName && sameLang(v.lang, preference.voiceLang)
+      );
+      if (byName) return byName;
+    }
+    return local.find((v) => sameLang(v.lang, preference.voiceLang)) ?? null;
   }
-  if (preference.voiceName && preference.voiceLang) {
-    const lowerName = preference.voiceName.toLowerCase();
-    const lowerLang = preference.voiceLang.toLowerCase();
-    const byNameLang = voices.find(
-      (v) => v.name.toLowerCase() === lowerName && v.lang.toLowerCase() === lowerLang
-    );
-    if (byNameLang) return byNameLang;
+  const systemDefault = local.find((v) => v.isDefault) ?? null;
+  const locale = fallbackLocale || systemDefault?.lang || "";
+  if (locale) {
+    const byDialect = local.find((v) => sameLang(v.lang, locale));
+    if (byDialect) return byDialect;
+    const byBase = local.find((v) => baseLang(v.lang) === baseLang(locale));
+    if (byBase) return byBase;
   }
-  if (preference.voiceName) {
-    const lowerName = preference.voiceName.toLowerCase();
-    const byName = voices.find((v) => v.name.toLowerCase() === lowerName);
-    if (byName) return byName;
-  }
-  if (preference.voiceLang) {
-    const sorted2 = sortVoices(voices);
-    const exactLang = preference.voiceLang.toLowerCase();
-    const baseLang = exactLang.split("-")[0];
-    const byExactLang = sorted2.find((v) => v.lang.toLowerCase() === exactLang);
-    if (byExactLang) return byExactLang;
-    const byBaseLang = sorted2.find((v) => v.lang.toLowerCase().startsWith(`${baseLang}-`) || v.lang.toLowerCase() === baseLang);
-    if (byBaseLang) return byBaseLang;
-  }
-  const sorted = sortVoices(voices);
-  const topLocal = sorted.find((v) => v.localService && (v.quality === "premium" || v.quality === "enhanced"));
-  if (topLocal) return topLocal;
-  const sysDefault = voices.find((v) => v.isDefault);
-  if (sysDefault) return sysDefault;
-  return sorted[0];
+  return systemDefault;
 }
 
 // src/engine/web-speech-engine.ts
+var NO_LOCAL_VOICE_MESSAGE = "No on-device voice for this language. Download one in your device settings, then refresh voices in Cicero settings.";
 var WebSpeechEngine = class {
   id = "web-speech";
   capabilities = {
@@ -227,10 +227,7 @@ var WebSpeechEngine = class {
   rawVoices = [];
   activeUtterance = null;
   handleVoicesChanged = () => {
-    const updated = this.refreshVoices();
-    for (const listener of this.listeners) {
-      listener(updated);
-    }
+    this.refreshVoices();
   };
   constructor() {
     const synth = this.getSynth();
@@ -248,10 +245,18 @@ var WebSpeechEngine = class {
     }
     return sortVoices(this.rawVoices.map(toVoiceInfo));
   }
+  /** Re-reads the system list and notifies listeners when it changed. */
   refreshVoices() {
     const synth = this.getSynth();
+    const before = signature(this.rawVoices);
     this.rawVoices = synth ? filterLocalVoices(synth.getVoices()) : [];
-    return sortVoices(this.rawVoices.map(toVoiceInfo));
+    const updated = sortVoices(this.rawVoices.map(toVoiceInfo));
+    if (signature(this.rawVoices) !== before) {
+      for (const listener of this.listeners) {
+        listener(updated);
+      }
+    }
+    return updated;
   }
   speak(request, callbacks) {
     const synth = this.getSynth();
@@ -259,24 +264,21 @@ var WebSpeechEngine = class {
       callbacks.onError("unavailable", "System speech is not available on this device.");
       return;
     }
+    this.activeUtterance = null;
     synth.cancel();
     synth.resume();
+    if (this.rawVoices.length === 0) {
+      this.rawVoices = filterLocalVoices(synth.getVoices());
+    }
+    const match = this.rawVoices.find((v) => v.voiceURI === request.voiceId && v.localService);
+    if (!match) {
+      callbacks.onError("no-local-voice", NO_LOCAL_VOICE_MESSAGE);
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(request.text);
     utterance.rate = clampRate(request.rate);
-    if (request.voiceId) {
-      if (this.rawVoices.length === 0) {
-        this.rawVoices = filterLocalVoices(synth.getVoices());
-      }
-      const match = this.rawVoices.find((v) => v.voiceURI === request.voiceId);
-      if (match) {
-        utterance.voice = match;
-        utterance.lang = match.lang;
-      } else if (request.lang) {
-        utterance.lang = request.lang;
-      }
-    } else if (request.lang) {
-      utterance.lang = request.lang;
-    }
+    utterance.voice = match;
+    utterance.lang = match.lang;
     this.activeUtterance = utterance;
     utterance.onstart = () => {
       if (this.activeUtterance !== utterance) return;
@@ -342,6 +344,9 @@ var WebSpeechEngine = class {
     return window.speechSynthesis;
   }
 };
+function signature(voices) {
+  return voices.map((v) => v.voiceURI).join("\0");
+}
 function filterLocalVoices(voices) {
   return voices.filter((v) => v.localService);
 }
@@ -352,7 +357,7 @@ function toVoiceInfo(voice) {
     lang: voice.lang,
     localService: voice.localService,
     isDefault: voice.default,
-    quality: classifyVoiceQuality(voice.name, voice.voiceURI)
+    quality: classifyVoiceQuality(voice.name)
   };
 }
 function clampRate(rate) {
@@ -835,6 +840,9 @@ function mapSpeechRangeToSource(extracted, speechStart, speechEnd) {
 }
 
 // src/playback/controller.ts
+var GROUP_MAX_SENTENCES = 3;
+var GROUP_MAX_CHARS = 600;
+var PARAGRAPH_MAX_CHARS = 1500;
 var PlaybackController = class {
   engine;
   listeners = /* @__PURE__ */ new Set();
@@ -853,8 +861,20 @@ var PlaybackController = class {
   voicePreference = { voiceId: "", voiceName: "", voiceLang: "" };
   activeVoice = null;
   errorMessage = null;
-  constructor(engine) {
+  chunking = "sentence";
+  fallbackLocale;
+  constructor(engine, options = {}) {
     this.engine = engine;
+    this.fallbackLocale = options.fallbackLocale ?? "";
+  }
+  setChunking(mode) {
+    this.chunking = mode;
+  }
+  getChunking() {
+    return this.chunking;
+  }
+  resolveActiveVoice() {
+    return resolveVoice(this.engine.getVoices(), this.voicePreference, this.fallbackLocale);
   }
   getSnapshot() {
     const currentSegment = this.segments.length > 0 && this.currentIndex >= 0 && this.currentIndex < this.segments.length ? this.segments[this.currentIndex] : null;
@@ -890,7 +910,7 @@ var PlaybackController = class {
     this.segments = params.segments;
     this.rate = params.rate;
     this.voicePreference = { ...params.voicePreference };
-    this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    this.activeVoice = this.resolveActiveVoice();
     this.wordRange = null;
     this.highlightValid = true;
     this.needsRestartOnResume = false;
@@ -1012,7 +1032,7 @@ var PlaybackController = class {
   }
   setVoice(preference) {
     this.voicePreference = { ...preference };
-    this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    this.activeVoice = this.resolveActiveVoice();
     if (this.state === "playing" || this.state === "starting") {
       this.speakCurrent();
     } else if (this.state === "paused") {
@@ -1095,13 +1115,17 @@ var PlaybackController = class {
     this.needsRestartOnResume = false;
     this.errorMessage = null;
     this.emit();
-    const voice = resolveVoice(this.engine.getVoices(), this.voicePreference);
+    const voice = this.resolveActiveVoice();
     this.activeVoice = voice;
+    const chunkStart = this.currentIndex;
+    const chunkEnd = this.findChunkEnd(chunkStart);
+    const lastSegment = this.segments[chunkEnd];
+    const chunkSpeechStart = segment.speechStart;
+    const chunkText = chunkEnd === chunkStart || !this.extracted ? segment.text : this.extracted.text.slice(chunkSpeechStart, lastSegment.speechEnd);
     this.engine.speak(
       {
-        text: segment.text,
-        voiceId: voice?.id ?? null,
-        lang: voice?.lang,
+        text: chunkText,
+        voiceId: voice?.id ?? "",
         rate: this.rate
       },
       {
@@ -1113,10 +1137,18 @@ var PlaybackController = class {
         onBoundary: (kind, charIndex, charLength) => {
           if (!this.isCurrent(activeSession, activeToken)) return;
           if (kind !== "word" || !this.extracted) return;
-          const length = charLength > 0 ? charLength : this.inferWordLength(segment.text, charIndex);
+          const length = charLength > 0 ? charLength : this.inferWordLength(chunkText, charIndex);
           if (length <= 0) return;
-          const speechStart = segment.speechStart + charIndex;
+          const speechStart = chunkSpeechStart + charIndex;
           const speechEnd = speechStart + length;
+          let sentence = chunkStart;
+          for (let i = chunkEnd; i > chunkStart; i -= 1) {
+            if (speechStart >= this.segments[i].speechStart) {
+              sentence = i;
+              break;
+            }
+          }
+          this.currentIndex = sentence;
           const mapped = mapSpeechRangeToSource(this.extracted, speechStart, speechEnd);
           if (mapped) {
             this.wordRange = mapped;
@@ -1135,8 +1167,8 @@ var PlaybackController = class {
         },
         onEnd: () => {
           if (!this.isCurrent(activeSession, activeToken)) return;
-          if (this.currentIndex + 1 < this.segments.length) {
-            this.currentIndex += 1;
+          if (chunkEnd + 1 < this.segments.length) {
+            this.currentIndex = chunkEnd + 1;
             this.speakCurrent();
           } else {
             this.state = "completed";
@@ -1159,6 +1191,22 @@ var PlaybackController = class {
         }
       }
     );
+  }
+  /** Last sentence index of the utterance that starts at `start`. */
+  findChunkEnd(start) {
+    if (this.chunking === "sentence" || !this.extracted) return start;
+    const maxSentences = this.chunking === "group" ? GROUP_MAX_SENTENCES : Number.POSITIVE_INFINITY;
+    const maxChars = this.chunking === "group" ? GROUP_MAX_CHARS : PARAGRAPH_MAX_CHARS;
+    const text = this.extracted.text;
+    const first = this.segments[start];
+    let end = start;
+    while (end + 1 < this.segments.length && end - start + 1 < maxSentences) {
+      const next = this.segments[end + 1];
+      if (text.slice(this.segments[end].speechEnd, next.speechStart).includes("\n")) break;
+      if (next.speechEnd - first.speechStart > maxChars) break;
+      end += 1;
+    }
+    return end;
   }
   isCurrent(sessionId, token) {
     return this.sessionId === sessionId && this.utteranceToken === token;
@@ -1200,6 +1248,7 @@ function formatSpeed(rate) {
   if (Number.isInteger(rounded)) return `${rounded.toFixed(1)}\xD7`;
   return `${rounded}\xD7`;
 }
+var NARRATION_CHUNKING_OPTIONS = ["sentence", "group", "paragraph"];
 var DEFAULT_SETTINGS = {
   voiceId: "",
   voiceName: "",
@@ -1210,7 +1259,9 @@ var DEFAULT_SETTINGS = {
   readHeadings: true,
   readProperties: false,
   readCode: false,
-  readTables: false
+  readTables: false,
+  narrationChunking: "sentence",
+  devTools: false
 };
 function normalizeSpeed(rate) {
   if (typeof rate !== "number" || !Number.isFinite(rate)) {
@@ -1246,7 +1297,9 @@ function migrateSettings(saved) {
     readHeadings,
     readProperties,
     readCode,
-    readTables
+    readTables,
+    narrationChunking: NARRATION_CHUNKING_OPTIONS.includes(saved.narrationChunking) ? saved.narrationChunking : DEFAULT_SETTINGS.narrationChunking,
+    devTools: saved.devTools === true
   };
 }
 var REGION_SHORT_NAMES = {
@@ -1335,6 +1388,9 @@ var PREVIEW_SAMPLES = {
 function getPreviewSampleForLanguage(langTag) {
   const base = langTag.replace("_", "-").split("-")[0].toLowerCase();
   return PREVIEW_SAMPLES[base] ?? PREVIEW_SAMPLES.en;
+}
+function appLocale() {
+  return typeof navigator !== "undefined" && navigator.language ? navigator.language : "";
 }
 
 // src/ui/player-bar.ts
@@ -1559,6 +1615,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
   voiceSelectEl = null;
   previewInputEl = null;
   previewBtnEl = null;
+  unsubscribeVoices = null;
   constructor(app, plugin) {
     super(app, plugin);
     this.host = plugin;
@@ -1588,8 +1645,9 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
             render: (setting) => this.renderPreviewSetting(setting)
           },
           {
-            name: "Download more voices",
-            render: (setting) => this.renderVoiceFooter(setting)
+            name: "Better voices",
+            desc: "Download Enhanced and Premium voices.",
+            render: (setting) => this.renderBetterVoices(setting)
           }
         ]
       },
@@ -1651,6 +1709,8 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
   }
   hide() {
     this.host.stopPreview();
+    this.unsubscribeVoices?.();
+    this.unsubscribeVoices = null;
     this.languageSelectEl = null;
     this.voiceSelectEl = null;
     this.previewInputEl = null;
@@ -1665,7 +1725,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     this.configureLanguageSetting(new import_obsidian2.Setting(containerEl).setName("Language"));
     this.configureVoiceSetting(new import_obsidian2.Setting(containerEl).setName("Voice"));
     this.renderPreviewSetting(new import_obsidian2.Setting(containerEl));
-    this.renderVoiceFooter(new import_obsidian2.Setting(containerEl));
+    this.renderBetterVoices(new import_obsidian2.Setting(containerEl));
     new import_obsidian2.Setting(containerEl).setName("Reading").setHeading();
     this.configureSpeedSetting(new import_obsidian2.Setting(containerEl).setName("Reading speed"));
     this.configureHighlightSetting(new import_obsidian2.Setting(containerEl).setName("Highlight"));
@@ -1682,8 +1742,11 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     this.renderPrivacyFooter(new import_obsidian2.Setting(containerEl));
   }
   ensureInitialVoiceState() {
+    if (!this.unsubscribeVoices) {
+      this.unsubscribeVoices = this.host.engine.onVoicesChanged((updated) => this.repopulate(updated));
+    }
     const voices = this.host.engine.getVoices();
-    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
+    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     if (!this.selectedLanguage) {
       this.selectedLanguage = resolved?.lang || voices[0]?.lang || "en-US";
     }
@@ -1771,34 +1834,49 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     });
     this.previewInputEl = input;
   }
-  renderVoiceFooter(setting) {
-    setting.settingEl.addClass("cicero-setting-block", "cicero-voice-footer-row");
+  renderBetterVoices(setting) {
+    setting.settingEl.addClass("cicero-setting-block", "cicero-better-voices-row");
     setting.infoEl.empty();
     setting.controlEl.remove();
-    const row = setting.infoEl.createDiv({ cls: "cicero-voice-footer" });
-    const details = row.createEl("details", { cls: "cicero-voice-help" });
-    details.createEl("summary", {
-      cls: "cicero-voice-help-summary",
-      text: "Download more voices"
+    const box = setting.infoEl.createDiv({ cls: "cicero-better-voices" });
+    box.createDiv({ cls: "cicero-better-voices-title", text: "Better voices" });
+    box.createEl("p", {
+      cls: "cicero-better-voices-body",
+      text: "Apple offers free Enhanced and Premium voices. Download them in your device settings."
     });
-    const helpText = import_obsidian2.Platform.isIosApp ? "Open Settings \u2192 Accessibility \u2192 Spoken Content \u2192 Voices and download an Enhanced or Premium voice, then tap refresh. Not every installed voice may be exposed to Cicero." : "Open System Settings \u2192 Accessibility \u2192 Spoken Content \u2192 System Voice \u2192 Manage Voices and download a Premium or Enhanced voice, then click refresh. Not every installed voice may be exposed to Cicero.";
+    const details = box.createEl("details", { cls: "cicero-voice-help" });
+    details.createEl("summary", { cls: "cicero-voice-help-summary", text: "How to download" });
+    details.createEl("p", { cls: "cicero-voice-help-body", text: downloadInstructions() });
     details.createEl("p", {
       cls: "cicero-voice-help-body",
-      text: helpText
+      text: "Not every installed voice is available to Cicero. If a new voice does not appear after refreshing, restart Obsidian."
     });
-    const refreshBtn = row.createEl("button", {
+    const actions = box.createDiv({ cls: "cicero-better-voices-actions" });
+    if (import_obsidian2.Platform.isMacOS) {
+      actions.createEl("a", {
+        cls: "cicero-download-link external-link",
+        text: "Download voices \u2197",
+        href: "https://support.apple.com/guide/mac-help/mchlp2290/mac",
+        attr: { target: "_blank", rel: "noopener" }
+      });
+    }
+    const refreshBtn = actions.createEl("button", {
       cls: "cicero-refresh-btn",
       attr: { type: "button", "aria-label": "Refresh voices", title: "Refresh voices" }
     });
     const iconSpan = refreshBtn.createSpan({ cls: "cicero-refresh-icon" });
     (0, import_obsidian2.setIcon)(iconSpan, "refresh-cw");
-    refreshBtn.createSpan({ text: "Refresh" });
+    refreshBtn.createSpan({ text: "Refresh voices" });
     refreshBtn.addEventListener("click", () => {
       const updated = this.host.refreshVoices();
-      this.populateLanguages(updated);
-      this.populateVoicesForLanguage(this.getVoicesForSelectedLanguage(updated));
-      new import_obsidian2.Notice(`Found ${updated.length} local voices.`);
+      this.repopulate(updated);
+      const better = updated.filter((v) => v.quality !== "unknown").length;
+      new import_obsidian2.Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
     });
+  }
+  repopulate(voices) {
+    this.populateLanguages(voices);
+    this.populateVoicesForLanguage(this.getVoicesForSelectedLanguage(voices));
   }
   configureSpeedSetting(setting) {
     setting.addDropdown((drop) => {
@@ -1868,7 +1946,7 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
       return;
     }
     if (!languages.some((l) => l.code === this.selectedLanguage)) {
-      const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
+      const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
       this.selectedLanguage = resolved?.lang ?? languages[0].code;
     }
     for (const lang of languages) {
@@ -1878,23 +1956,29 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
   }
   getVoicesForSelectedLanguage(voices) {
     if (!this.selectedLanguage) return voices;
-    const filtered = voices.filter((v) => v.lang === this.selectedLanguage);
-    return filtered.length > 0 ? filtered : voices;
+    return voices.filter((v) => v.lang === this.selectedLanguage);
   }
   populateVoicesForLanguage(voices) {
     if (!this.voiceSelectEl) return;
     this.voiceSelectEl.empty();
     if (voices.length === 0) {
-      this.voiceSelectEl.createEl("option", { value: "", text: "System default" });
+      this.voiceSelectEl.createEl("option", { value: "", text: "No on-device voices" });
       return;
     }
-    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
-    for (const voice of voices) {
-      this.voiceSelectEl.createEl("option", {
-        value: voice.id,
-        text: formatVoiceDisplayName(voice)
-      });
+    const groups = [
+      ["Premium", voices.filter((v) => v.quality === "premium")],
+      ["Enhanced", voices.filter((v) => v.quality === "enhanced")],
+      ["Other voices", voices.filter((v) => v.quality === "unknown")]
+    ];
+    const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;
+    for (const [label, list] of groups) {
+      if (list.length === 0) continue;
+      const parent = useGroups ? this.voiceSelectEl.createEl("optgroup", { attr: { label } }) : this.voiceSelectEl;
+      for (const voice of list) {
+        parent.createEl("option", { value: voice.id, text: formatVoiceDisplayName(voice) });
+      }
     }
+    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     this.voiceSelectEl.value = resolved?.id ?? voices[0].id;
   }
   updatePreviewButton(playing) {
@@ -1906,6 +1990,15 @@ var CiceroSettingTab = class extends import_obsidian2.PluginSettingTab {
     this.previewBtnEl.setAttribute("title", label);
   }
 };
+function downloadInstructions() {
+  if (import_obsidian2.Platform.isIosApp) {
+    return 'Open Settings \u2192 Accessibility \u2192 Read & Speak \u2192 Voices (Spoken Content on iOS and iPadOS 18 and earlier, or search Settings for "Voices"). Choose a language, download a voice marked Enhanced or Premium, then refresh voices here.';
+  }
+  if (import_obsidian2.Platform.isMacOS) {
+    return "Open System Settings \u2192 Accessibility \u2192 Read & Speak (Spoken Content on macOS 15 and earlier) \u2192 System voice \u2192 Manage Voices. Download a voice marked Enhanced or Premium, then refresh voices here. You do not need to make it your system voice.";
+  }
+  return "Install voices in your system speech settings, then refresh voices here.";
+}
 
 // src/text/segmenter.ts
 var DEFAULT_MAX_LENGTH = 280;
@@ -2042,6 +2135,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   previewStateCallback = null;
   headerActions = /* @__PURE__ */ new Map();
   activePlaybackView = null;
+  lastSnapshotState = "idle";
   lastEnabledHighlightStyle = "sentence-word";
   async onload() {
     await this.loadSettings();
@@ -2050,7 +2144,8 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       this.lastEnabledHighlightStyle = this.settings.highlightStyle;
     }
     this.engine = new WebSpeechEngine();
-    this.controller = new PlaybackController(this.engine);
+    this.controller = new PlaybackController(this.engine, { fallbackLocale: appLocale() });
+    this.controller.setChunking(this.settings.narrationChunking);
     this.highlightBridge = new EditorHighlightBridge(() => {
       this.userScrolledAway = true;
     });
@@ -2080,6 +2175,16 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.unsubscribeController = this.controller.subscribe((snapshot) => {
       this.handleSnapshot(snapshot);
     });
+    this.registerDomEvent(window, "focus", () => {
+      this.engine.refreshVoices();
+    });
+    if (this.settings.devTools) {
+      this.addCommand({
+        id: "dev-cycle-narration-chunking",
+        name: "Developer: cycle narration chunking",
+        callback: () => this.cycleNarrationChunking()
+      });
+    }
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
     this.addRibbonIcon(WAVEFORM_ICON_ID, "Read note with Cicero", () => {
@@ -2303,12 +2408,11 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       this.previewStateCallback = null;
       cb?.(false);
     };
-    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings));
+    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings), appLocale());
     this.engine.speak(
       {
         text: sampleText,
-        voiceId: voice?.id ?? null,
-        lang: voice?.lang,
+        voiceId: voice?.id ?? "",
         rate: this.settings.speed
       },
       {
@@ -2317,7 +2421,10 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         onPause: () => void 0,
         onResume: () => void 0,
         onEnd: finish,
-        onError: finish
+        onError: (_code, message) => {
+          if (this.previewToken === token) new import_obsidian3.Notice(message);
+          finish();
+        }
       }
     );
   }
@@ -2460,7 +2567,24 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.playerBar.unmount();
     this.updateHeaderActionStates(this.controller.getSnapshot());
   }
+  cycleNarrationChunking() {
+    const order = NARRATION_CHUNKING_OPTIONS;
+    const next = order[(order.indexOf(this.settings.narrationChunking) + 1) % order.length];
+    this.settings.narrationChunking = next;
+    this.controller.setChunking(next);
+    void this.saveSettings();
+    const labels = {
+      sentence: "one sentence per utterance",
+      group: "up to three sentences per utterance",
+      paragraph: "one paragraph per utterance"
+    };
+    new import_obsidian3.Notice(`Narration: ${labels[next]}. Press play to hear it.`);
+  }
   handleSnapshot(snapshot) {
+    if (snapshot.state === "error" && this.lastSnapshotState !== "error" && snapshot.errorMessage) {
+      new import_obsidian3.Notice(snapshot.errorMessage);
+    }
+    this.lastSnapshotState = snapshot.state;
     this.playerBar.update(snapshot);
     this.updateHeaderActionStates(snapshot);
     if (snapshot.state === "idle" || snapshot.state === "completed" || snapshot.state === "error" || !snapshot.highlightValid || !snapshot.currentSegment || this.settings.highlightStyle === "off") {

@@ -221,21 +221,41 @@
   box-shadow: none;
 }
 
-.cicero-voice-footer-row {
+.cicero-better-voices-row {
   padding-top: 4px;
   padding-bottom: 12px;
 }
 
-.cicero-voice-footer {
+.cicero-better-voices {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 6px;
   width: 100%;
 }
 
+.cicero-better-voices-title {
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.cicero-better-voices-body {
+  margin: 0;
+  font-size: var(--font-ui-smaller);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.cicero-better-voices-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cicero-download-link {
+  font-size: var(--font-ui-smaller);
+}
+
 .cicero-voice-help {
-  flex: 1 1 auto;
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
 }

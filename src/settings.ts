@@ -15,6 +15,7 @@ import {
   HighlightStyle,
   buildLanguageOptions,
   formatVoiceDisplayName,
+  appLocale,
   getPreviewSampleForLanguage,
   migrateSettings,
 } from './settings-helpers';
@@ -64,6 +65,7 @@ export class CiceroSettingTab extends PluginSettingTab {
   private voiceSelectEl: HTMLSelectElement | null = null;
   private previewInputEl: HTMLTextAreaElement | null = null;
   private previewBtnEl: HTMLButtonElement | null = null;
+  private unsubscribeVoices: (() => void) | null = null;
 
   constructor(app: App, plugin: CiceroSettingsHost & Plugin) {
     super(app, plugin);
@@ -95,8 +97,9 @@ export class CiceroSettingTab extends PluginSettingTab {
             render: setting => this.renderPreviewSetting(setting),
           },
           {
-            name: 'Download more voices',
-            render: setting => this.renderVoiceFooter(setting),
+            name: 'Better voices',
+            desc: 'Download Enhanced and Premium voices.',
+            render: setting => this.renderBetterVoices(setting),
           },
         ],
       },
@@ -160,6 +163,8 @@ export class CiceroSettingTab extends PluginSettingTab {
 
   hide(): void {
     this.host.stopPreview();
+    this.unsubscribeVoices?.();
+    this.unsubscribeVoices = null;
     this.languageSelectEl = null;
     this.voiceSelectEl = null;
     this.previewInputEl = null;
@@ -177,7 +182,7 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.configureLanguageSetting(new Setting(containerEl).setName('Language'));
     this.configureVoiceSetting(new Setting(containerEl).setName('Voice'));
     this.renderPreviewSetting(new Setting(containerEl));
-    this.renderVoiceFooter(new Setting(containerEl));
+    this.renderBetterVoices(new Setting(containerEl));
 
     new Setting(containerEl).setName('Reading').setHeading();
     this.configureSpeedSetting(new Setting(containerEl).setName('Reading speed'));
@@ -198,8 +203,12 @@ export class CiceroSettingTab extends PluginSettingTab {
   }
 
   private ensureInitialVoiceState(): VoiceInfo[] {
+    if (!this.unsubscribeVoices) {
+      // Voices load asynchronously and change when the user downloads one.
+      this.unsubscribeVoices = this.host.engine.onVoicesChanged(updated => this.repopulate(updated));
+    }
     const voices = this.host.engine.getVoices();
-    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
+    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     if (!this.selectedLanguage) {
       this.selectedLanguage = resolved?.lang || voices[0]?.lang || 'en-US';
     }
@@ -298,41 +307,55 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.previewInputEl = input;
   }
 
-  private renderVoiceFooter(setting: Setting): void {
-    setting.settingEl.addClass('cicero-setting-block', 'cicero-voice-footer-row');
+  private renderBetterVoices(setting: Setting): void {
+    setting.settingEl.addClass('cicero-setting-block', 'cicero-better-voices-row');
     setting.infoEl.empty();
     setting.controlEl.remove();
 
-    const row = setting.infoEl.createDiv({ cls: 'cicero-voice-footer' });
-
-    const details = row.createEl('details', { cls: 'cicero-voice-help' });
-    details.createEl('summary', {
-      cls: 'cicero-voice-help-summary',
-      text: 'Download more voices',
+    const box = setting.infoEl.createDiv({ cls: 'cicero-better-voices' });
+    box.createDiv({ cls: 'cicero-better-voices-title', text: 'Better voices' });
+    box.createEl('p', {
+      cls: 'cicero-better-voices-body',
+      text: 'Apple offers free Enhanced and Premium voices. Download them in your device settings.',
     });
 
-    const helpText = Platform.isIosApp
-      ? 'Open Settings → Accessibility → Spoken Content → Voices and download an Enhanced or Premium voice, then tap refresh. Not every installed voice may be exposed to Cicero.'
-      : 'Open System Settings → Accessibility → Spoken Content → System Voice → Manage Voices and download a Premium or Enhanced voice, then click refresh. Not every installed voice may be exposed to Cicero.';
-
+    const details = box.createEl('details', { cls: 'cicero-voice-help' });
+    details.createEl('summary', { cls: 'cicero-voice-help-summary', text: 'How to download' });
+    details.createEl('p', { cls: 'cicero-voice-help-body', text: downloadInstructions() });
     details.createEl('p', {
       cls: 'cicero-voice-help-body',
-      text: helpText,
+      text: 'Not every installed voice is available to Cicero. If a new voice does not appear after refreshing, restart Obsidian.',
     });
 
-    const refreshBtn = row.createEl('button', {
+    const actions = box.createDiv({ cls: 'cicero-better-voices-actions' });
+    if (Platform.isMacOS) {
+      // Obsidian does not open system settings links from plugins, so link Apple's guide instead.
+      actions.createEl('a', {
+        cls: 'cicero-download-link external-link',
+        text: 'Download voices ↗',
+        href: 'https://support.apple.com/guide/mac-help/mchlp2290/mac',
+        attr: { target: '_blank', rel: 'noopener' },
+      });
+    }
+
+    const refreshBtn = actions.createEl('button', {
       cls: 'cicero-refresh-btn',
       attr: { type: 'button', 'aria-label': 'Refresh voices', title: 'Refresh voices' },
     });
     const iconSpan = refreshBtn.createSpan({ cls: 'cicero-refresh-icon' });
     setIcon(iconSpan, 'refresh-cw');
-    refreshBtn.createSpan({ text: 'Refresh' });
+    refreshBtn.createSpan({ text: 'Refresh voices' });
     refreshBtn.addEventListener('click', () => {
       const updated = this.host.refreshVoices();
-      this.populateLanguages(updated);
-      this.populateVoicesForLanguage(this.getVoicesForSelectedLanguage(updated));
-      new Notice(`Found ${updated.length} local voices.`);
+      this.repopulate(updated);
+      const better = updated.filter(v => v.quality !== 'unknown').length;
+      new Notice(`Found ${updated.length} on-device voices, ${better} Enhanced or Premium.`);
     });
+  }
+
+  private repopulate(voices: VoiceInfo[]): void {
+    this.populateLanguages(voices);
+    this.populateVoicesForLanguage(this.getVoicesForSelectedLanguage(voices));
   }
 
   private configureSpeedSetting(setting: Setting): void {
@@ -418,7 +441,7 @@ export class CiceroSettingTab extends PluginSettingTab {
     }
 
     if (!languages.some(l => l.code === this.selectedLanguage)) {
-      const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
+      const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
       this.selectedLanguage = resolved?.lang ?? languages[0].code;
     }
 
@@ -430,8 +453,7 @@ export class CiceroSettingTab extends PluginSettingTab {
 
   private getVoicesForSelectedLanguage(voices: VoiceInfo[]): VoiceInfo[] {
     if (!this.selectedLanguage) return voices;
-    const filtered = voices.filter(v => v.lang === this.selectedLanguage);
-    return filtered.length > 0 ? filtered : voices;
+    return voices.filter(v => v.lang === this.selectedLanguage);
   }
 
   private populateVoicesForLanguage(voices: VoiceInfo[]): void {
@@ -439,17 +461,26 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.voiceSelectEl.empty();
 
     if (voices.length === 0) {
-      this.voiceSelectEl.createEl('option', { value: '', text: 'System default' });
+      this.voiceSelectEl.createEl('option', { value: '', text: 'No on-device voices' });
       return;
     }
 
-    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings));
-    for (const voice of voices) {
-      this.voiceSelectEl.createEl('option', {
-        value: voice.id,
-        text: formatVoiceDisplayName(voice),
-      });
+    // Premium and Enhanced first. Quality is unknown for every other voice.
+    const groups: [string, VoiceInfo[]][] = [
+      ['Premium', voices.filter(v => v.quality === 'premium')],
+      ['Enhanced', voices.filter(v => v.quality === 'enhanced')],
+      ['Other voices', voices.filter(v => v.quality === 'unknown')],
+    ];
+    const useGroups = groups.filter(([, list]) => list.length > 0).length > 1;
+    for (const [label, list] of groups) {
+      if (list.length === 0) continue;
+      const parent = useGroups ? this.voiceSelectEl.createEl('optgroup', { attr: { label } }) : this.voiceSelectEl;
+      for (const voice of list) {
+        parent.createEl('option', { value: voice.id, text: formatVoiceDisplayName(voice) });
+      }
     }
+
+    const resolved = resolveVoice(voices, toVoicePreference(this.host.settings), appLocale());
     this.voiceSelectEl.value = resolved?.id ?? voices[0].id;
   }
 
@@ -461,4 +492,14 @@ export class CiceroSettingTab extends PluginSettingTab {
     this.previewBtnEl.setAttribute('aria-label', label);
     this.previewBtnEl.setAttribute('title', label);
   }
+}
+
+function downloadInstructions(): string {
+  if (Platform.isIosApp) {
+    return 'Open Settings → Accessibility → Read & Speak → Voices (Spoken Content on iOS and iPadOS 18 and earlier, or search Settings for "Voices"). Choose a language, download a voice marked Enhanced or Premium, then refresh voices here.';
+  }
+  if (Platform.isMacOS) {
+    return 'Open System Settings → Accessibility → Read & Speak (Spoken Content on macOS 15 and earlier) → System voice → Manage Voices. Download a voice marked Enhanced or Premium, then refresh voices here. You do not need to make it your system voice.';
+  }
+  return 'Install voices in your system speech settings, then refresh voices here.';
 }

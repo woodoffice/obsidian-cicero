@@ -2,6 +2,19 @@
 
 Run this checklist on **macOS** (first in the disposable fixture vault via `npm run fixture`, then in Atlas) and on **iPhone / iPadOS** (via synced Atlas vault).
 
+## 0. Two-minute iPhone and iPad check (0.2.0)
+
+Obsidian mobile will not load a desktop-only plugin. For this test only, set `"isDesktopOnly": false` in the **installed** `.obsidian/plugins/cicero/manifest.json` of the synced test vault (not in the repository). Use a short note with three paragraphs. Do it on iPhone, then iPad.
+
+1. **Voices (30 s).** In Settings → Accessibility → Read & Speak → Voices (Spoken Content on 18 and earlier), download one Enhanced or Premium English voice. In Cicero settings, tap **Refresh voices**. Does it appear under **Premium** or **Enhanced**? If not, restart Obsidian and check again. Note which British, American and Swedish voices are listed.
+2. **Preview (10 s).** Play the voice preview. Does it use the chosen voice?
+3. **Playback (30 s).** Read the note. Pause mid-sentence, wait 3 seconds, resume. Tap next, previous and repeat. Change speed while playing.
+4. **Highlighting (15 s).** Does the sentence highlight follow? Does the word highlight follow, or only the sentence?
+5. **Offline (20 s).** Turn on Airplane Mode, read the note again. Does it speak with the same voice?
+6. **Missing voice (15 s).** Pick a language whose voices you then delete, or remove the selected voice. Read: Cicero should show the install message and stay silent, never switch language.
+
+Send back: device and OS version, the voice list from step 1, and yes or no for steps 2–6. `isDesktopOnly` changes to false only after both devices pass.
+
 ## 1. Entry points & commands (Mac & iPhone)
 - [ ] **Read note** via command palette starts reading from the first readable sentence and shows the reading toolbar at the top of the note.
 - [ ] **Read selection** reads only the selected range and stops cleanly at the end of the selection.
@@ -22,7 +35,8 @@ Run this checklist on **macOS** (first in the disposable fixture vault via `npm 
 - [ ] Composition from left to right: **Previous sentence · Repeat sentence · Play/Pause · Next sentence · Speed dropdown · Highlight toggle** — flexible space — **Sentence progress (`12 / 48`) · Close (`×`)**.
 - [ ] Speed dropdown offers `0.5×`, `0.75×`, `1.0×`, `1.25×`, `1.5×`, `2.0×`, `2.5×`, `3.0×` in tabular monospace without shifting toolbar width; changing speed while paused does not resume playback; changing speed while playing restarts only the current sentence.
 - [ ] **Voice preview** in Settings plays and stops the sample passage cleanly.
-- [ ] **Refresh voices** updates the voice dropdown and shows a count notice.
+- [ ] **Refresh voices** updates the voice dropdown and shows a count notice. Voices downloaded while Obsidian is open also appear on returning to Obsidian.
+- [ ] Voice dropdown groups **Premium**, **Enhanced** and **Other voices**.
 - [ ] Closing with **×** stops speech, clears highlights, and removes the toolbar.
 
 ## 4. Highlights, auto-follow & live edit reconciliation (Mac & iPhone)

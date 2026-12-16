@@ -15,7 +15,12 @@ import {
   toExtractionOptions,
   toVoicePreference,
 } from './settings';
-import { LegacyCiceroSettings } from './settings-helpers';
+import {
+  LegacyCiceroSettings,
+  NARRATION_CHUNKING_OPTIONS,
+  NarrationChunking,
+  appLocale,
+} from './settings-helpers';
 import { extractSpeechFromMarkdown } from './text/markdown-extractor';
 import { segmentSpeech } from './text/segmenter';
 import { PlayerBar } from './ui/player-bar';
@@ -42,6 +47,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   private previewStateCallback: ((playing: boolean) => void) | null = null;
   private readonly headerActions = new Map<MarkdownView, HTMLElement>();
   private activePlaybackView: MarkdownView | null = null;
+  private lastSnapshotState: PlaybackSnapshot['state'] = 'idle';
   private lastEnabledHighlightStyle: 'sentence-word' | 'sentence' = 'sentence-word';
 
   async onload(): Promise<void> {
@@ -53,7 +59,8 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     }
 
     this.engine = new WebSpeechEngine();
-    this.controller = new PlaybackController(this.engine);
+    this.controller = new PlaybackController(this.engine, { fallbackLocale: appLocale() });
+    this.controller.setChunking(this.settings.narrationChunking);
     this.highlightBridge = new EditorHighlightBridge(() => {
       this.userScrolledAway = true;
     });
@@ -85,6 +92,19 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.unsubscribeController = this.controller.subscribe(snapshot => {
       this.handleSnapshot(snapshot);
     });
+
+    // Pick up voices downloaded in system settings when the user returns to Obsidian.
+    this.registerDomEvent(window, 'focus', () => {
+      this.engine.refreshVoices();
+    });
+
+    if (this.settings.devTools) {
+      this.addCommand({
+        id: 'dev-cycle-narration-chunking',
+        name: 'Developer: cycle narration chunking',
+        callback: () => this.cycleNarrationChunking(),
+      });
+    }
 
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
@@ -349,12 +369,11 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       cb?.(false);
     };
 
-    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings));
+    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings), appLocale());
     this.engine.speak(
       {
         text: sampleText,
-        voiceId: voice?.id ?? null,
-        lang: voice?.lang,
+        voiceId: voice?.id ?? '',
         rate: this.settings.speed,
       },
       {
@@ -363,7 +382,10 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         onPause: () => undefined,
         onResume: () => undefined,
         onEnd: finish,
-        onError: finish,
+        onError: (_code, message) => {
+          if (this.previewToken === token) new Notice(message);
+          finish();
+        },
       },
     );
   }
@@ -545,7 +567,25 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.updateHeaderActionStates(this.controller.getSnapshot());
   }
 
+  private cycleNarrationChunking(): void {
+    const order: NarrationChunking[] = NARRATION_CHUNKING_OPTIONS;
+    const next = order[(order.indexOf(this.settings.narrationChunking) + 1) % order.length];
+    this.settings.narrationChunking = next;
+    this.controller.setChunking(next);
+    void this.saveSettings();
+    const labels: Record<NarrationChunking, string> = {
+      sentence: 'one sentence per utterance',
+      group: 'up to three sentences per utterance',
+      paragraph: 'one paragraph per utterance',
+    };
+    new Notice(`Narration: ${labels[next]}. Press play to hear it.`);
+  }
+
   private handleSnapshot(snapshot: PlaybackSnapshot): void {
+    if (snapshot.state === 'error' && this.lastSnapshotState !== 'error' && snapshot.errorMessage) {
+      new Notice(snapshot.errorMessage);
+    }
+    this.lastSnapshotState = snapshot.state;
     this.playerBar.update(snapshot);
     this.updateHeaderActionStates(snapshot);
 

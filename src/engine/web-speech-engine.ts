@@ -8,6 +8,9 @@ import {
   sortVoices,
 } from './types';
 
+export const NO_LOCAL_VOICE_MESSAGE =
+  'No on-device voice for this language. Download one in your device settings, then refresh voices in Cicero settings.';
+
 export class WebSpeechEngine implements SpeechEngine {
   readonly id = 'web-speech';
   readonly capabilities: EngineCapabilities = {
@@ -20,10 +23,7 @@ export class WebSpeechEngine implements SpeechEngine {
   private rawVoices: SpeechSynthesisVoice[] = [];
   private activeUtterance: SpeechSynthesisUtterance | null = null;
   private readonly handleVoicesChanged = (): void => {
-    const updated = this.refreshVoices();
-    for (const listener of this.listeners) {
-      listener(updated);
-    }
+    this.refreshVoices();
   };
 
   constructor() {
@@ -45,10 +45,18 @@ export class WebSpeechEngine implements SpeechEngine {
     return sortVoices(this.rawVoices.map(toVoiceInfo));
   }
 
+  /** Re-reads the system list and notifies listeners when it changed. */
   refreshVoices(): VoiceInfo[] {
     const synth = this.getSynth();
+    const before = signature(this.rawVoices);
     this.rawVoices = synth ? filterLocalVoices(synth.getVoices()) : [];
-    return sortVoices(this.rawVoices.map(toVoiceInfo));
+    const updated = sortVoices(this.rawVoices.map(toVoiceInfo));
+    if (signature(this.rawVoices) !== before) {
+      for (const listener of this.listeners) {
+        listener(updated);
+      }
+    }
+    return updated;
   }
 
   speak(request: SpeakRequest, callbacks: SpeakCallbacks): void {
@@ -59,26 +67,25 @@ export class WebSpeechEngine implements SpeechEngine {
     }
 
     // Chromium/Electron stays paused after cancel() if previously paused; resume() clears that state.
+    this.activeUtterance = null;
     synth.cancel();
     synth.resume();
 
+    if (this.rawVoices.length === 0) {
+      this.rawVoices = filterLocalVoices(synth.getVoices());
+    }
+    // Privacy: only ever speak with an explicitly chosen, verified local voice.
+    // Leaving utterance.voice unset lets the platform pick, which may be remote.
+    const match = this.rawVoices.find(v => v.voiceURI === request.voiceId && v.localService);
+    if (!match) {
+      callbacks.onError('no-local-voice', NO_LOCAL_VOICE_MESSAGE);
+      return;
+    }
+
     const utterance = new SpeechSynthesisUtterance(request.text);
     utterance.rate = clampRate(request.rate);
-
-    if (request.voiceId) {
-      if (this.rawVoices.length === 0) {
-        this.rawVoices = filterLocalVoices(synth.getVoices());
-      }
-      const match = this.rawVoices.find(v => v.voiceURI === request.voiceId);
-      if (match) {
-        utterance.voice = match;
-        utterance.lang = match.lang;
-      } else if (request.lang) {
-        utterance.lang = request.lang;
-      }
-    } else if (request.lang) {
-      utterance.lang = request.lang;
-    }
+    utterance.voice = match;
+    utterance.lang = match.lang;
 
     this.activeUtterance = utterance;
 
@@ -159,6 +166,10 @@ export class WebSpeechEngine implements SpeechEngine {
   }
 }
 
+function signature(voices: SpeechSynthesisVoice[]): string {
+  return voices.map(v => v.voiceURI).join('\u0000');
+}
+
 function filterLocalVoices(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
   return voices.filter(v => v.localService);
 }
@@ -170,7 +181,7 @@ function toVoiceInfo(voice: SpeechSynthesisVoice): VoiceInfo {
     lang: voice.lang,
     localService: voice.localService,
     isDefault: voice.default,
-    quality: classifyVoiceQuality(voice.name, voice.voiceURI),
+    quality: classifyVoiceQuality(voice.name),
   };
 }
 
