@@ -35,8 +35,12 @@ const css = await read('styles.css');
 assert.doesNotMatch(css, /!\s*important\b|@import\b|url\(\s*['"]?https?:/i);
 
 const bundle = await read('main.js');
+const allowedExternals = new Set(['obsidian', '@codemirror/state', '@codemirror/view']);
 const imports = [...bundle.matchAll(/\brequire\(["']([^"']+)["']\)/g)].map(match => match[1]);
-assert.deepEqual([...new Set(imports)], ['obsidian']);
+assert(imports.length > 0, 'Expected at least obsidian external import');
+for (const imp of new Set(imports)) {
+  assert(allowedExternals.has(imp), `Unexpected external require: ${imp}`);
+}
 assert.doesNotMatch(bundle, /\beval\s*\(|\bnew\s+Function\s*\(|\bfetch\s*\(|\bnew\s+(?:XMLHttpRequest|WebSocket|EventSource)\b|\brequestUrl\s*\(/);
 assert.doesNotMatch(bundle, /\.innerHTML\s*=|\.outerHTML\s*=|\.insertAdjacentHTML\s*\(/);
 

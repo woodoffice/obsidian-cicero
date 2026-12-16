@@ -8,10 +8,33 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   ...obsidianmd.configs.recommended,
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'test/**/*.ts'],
     languageOptions: { parserOptions: { projectService: true } },
     rules: {
-      'obsidianmd/ui/sentence-case': ['warn', { brands: ['Cicero', 'Obsidian', 'Apple', 'WebGPU', 'WASM', 'ONNX'] }],
+      'obsidianmd/ui/sentence-case': [
+        'warn',
+        {
+          brands: [
+            'Cicero',
+            'Obsidian',
+            'Apple',
+            'macOS',
+            'System Settings',
+            'Accessibility',
+            'Spoken Content',
+            'System Voice',
+            'Manage Voices',
+            'Premium',
+            'Enhanced',
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['test/**/*.ts'],
+    rules: {
+      'obsidianmd/no-nodejs-modules': 'off',
     },
   },
 );
