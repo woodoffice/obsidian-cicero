@@ -13,7 +13,7 @@ export class WebSpeechEngine implements SpeechEngine {
   readonly capabilities: EngineCapabilities = {
     supportsPause: true,
     supportsWordBoundary: true,
-    isLocalOnly: false,
+    isLocalOnly: true,
   };
 
   private readonly listeners = new Set<(voices: VoiceInfo[]) => void>();
@@ -29,7 +29,7 @@ export class WebSpeechEngine implements SpeechEngine {
   constructor() {
     const synth = this.getSynth();
     if (synth) {
-      this.rawVoices = synth.getVoices();
+      this.rawVoices = filterLocalVoices(synth.getVoices());
       synth.addEventListener('voiceschanged', this.handleVoicesChanged);
     }
   }
@@ -47,7 +47,7 @@ export class WebSpeechEngine implements SpeechEngine {
 
   refreshVoices(): VoiceInfo[] {
     const synth = this.getSynth();
-    this.rawVoices = synth ? synth.getVoices() : [];
+    this.rawVoices = synth ? filterLocalVoices(synth.getVoices()) : [];
     return sortVoices(this.rawVoices.map(toVoiceInfo));
   }
 
@@ -58,14 +58,16 @@ export class WebSpeechEngine implements SpeechEngine {
       return;
     }
 
+    // Chromium/Electron stays paused after cancel() if previously paused; resume() clears that state.
     synth.cancel();
+    synth.resume();
 
     const utterance = new SpeechSynthesisUtterance(request.text);
     utterance.rate = clampRate(request.rate);
 
     if (request.voiceId) {
       if (this.rawVoices.length === 0) {
-        this.rawVoices = synth.getVoices();
+        this.rawVoices = filterLocalVoices(synth.getVoices());
       }
       const match = this.rawVoices.find(v => v.voiceURI === request.voiceId);
       if (match) {
@@ -126,7 +128,11 @@ export class WebSpeechEngine implements SpeechEngine {
 
   stop(): void {
     this.activeUtterance = null;
-    this.getSynth()?.cancel();
+    const synth = this.getSynth();
+    if (synth) {
+      synth.cancel();
+      synth.resume();
+    }
   }
 
   onVoicesChanged(listener: (voices: VoiceInfo[]) => void): () => void {
@@ -151,6 +157,10 @@ export class WebSpeechEngine implements SpeechEngine {
     }
     return window.speechSynthesis;
   }
+}
+
+function filterLocalVoices(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
+  return voices.filter(v => v.localService);
 }
 
 function toVoiceInfo(voice: SpeechSynthesisVoice): VoiceInfo {

@@ -1,0 +1,73 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSpeechEngine } from '../src/engine/web-speech-engine';
+
+class FakeUtterance {
+  text: string;
+  rate = 1;
+  lang = '';
+  voice: SpeechSynthesisVoice | null = null;
+  onstart: (() => void) | null = null;
+  onboundary: ((e: unknown) => void) | null = null;
+  onpause: (() => void) | null = null;
+  onresume: (() => void) | null = null;
+  onend: (() => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+describe('WebSpeechEngine', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('filters out non-local voices and calls resume() after cancel()', () => {
+    const calls: string[] = [];
+    const fakeVoices = [
+      { name: 'Ava (Premium)', lang: 'en-US', voiceURI: 'Ava (Premium)', localService: true, default: false },
+      { name: 'Cloud Voice', lang: 'en-US', voiceURI: 'Cloud Voice', localService: false, default: false },
+    ] as SpeechSynthesisVoice[];
+
+    const fakeSynth = {
+      getVoices: () => fakeVoices,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      cancel: () => calls.push('cancel'),
+      resume: () => calls.push('resume'),
+      pause: () => calls.push('pause'),
+      speak: () => calls.push('speak'),
+    };
+
+    vi.stubGlobal('window', { speechSynthesis: fakeSynth });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const engine = new WebSpeechEngine();
+
+    // Only local voices should be returned
+    const voices = engine.getVoices();
+    expect(voices.map(v => v.id)).toEqual(['Ava (Premium)']);
+
+    // speak() must call cancel() then resume() before speak()
+    engine.speak(
+      { text: 'Hello.', voiceId: 'Ava (Premium)', rate: 1.0 },
+      {
+        onStart: () => undefined,
+        onBoundary: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onEnd: () => undefined,
+        onError: () => undefined,
+      },
+    );
+    expect(calls).toEqual(['cancel', 'resume', 'speak']);
+
+    // stop() must call cancel() then resume()
+    calls.length = 0;
+    engine.stop();
+    expect(calls).toEqual(['cancel', 'resume']);
+
+    engine.dispose();
+  });
+});
