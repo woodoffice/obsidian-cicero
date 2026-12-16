@@ -1,0 +1,98 @@
+# Cicero — Phase 0 Feasibility
+
+> **Status:** Pre-device-test draft. Everything requiring real audio playback or live Obsidian Mac/iOS execution is explicitly marked **Unverified** until you run the 2-minute test script below and paste back the reports.
+
+---
+
+## 1. Two-minute real-device test script (Mac & iPhone)
+
+Install the Phase 0 diagnostic build (`main.js`, `manifest.json`, `styles.css`) into `.obsidian/plugins/cicero/`, enable **Cicero**, then run these steps on **Mac** and again on **iPhone**:
+
+1. **Open diagnostics:** Run **Cicero: Open diagnostics** from the command palette (or tap the speaker icon in the ribbon).
+2. **Check voices (15s):** Note the `Initial getVoices() count`, `voiceschanged` count, and whether any downloaded **Enhanced** or **Premium** Apple voices appear in the dropdown. If zero appear at first, tap **Refresh voices**.
+3. **Short playback + pause/resume (20s):** Pick a local voice (ideally an Enhanced/Premium voice if listed, otherwise default). Tap **Speak short**, then mid-sentence tap **Pause**, wait 3 seconds, tap **Resume**, and let it finish. Confirm whether audio actually pauses, resumes cleanly, and whether `boundary` events appear in the log.
+4. **Cancel check (10s):** Tap **Speak short**, then immediately tap **Cancel**. Confirm audio stops right away.
+5. **Long utterance cutoff check (65s):** Tap **Speak long (~65s)** and let it run without touching it. Note whether it reads all the way to *"End of passage"* and fires `event: end`, or silently cuts off around ~15s.
+6. **App switch & screen lock (15s):** Start **Speak long (~65s)**, switch to another app for 5 seconds, return, then lock the screen for 5 seconds and unlock. Note whether audio kept playing, paused, or stopped. (The log records `visibilitychange` automatically.)
+7. **Offline check (10s):** Turn on Airplane Mode / disconnect Wi-Fi, tap **Speak short**, and confirm the chosen voice still speaks offline.
+8. **Copy report:** Tap **Copy report** and paste the output back (one for Mac, one for iPhone) along with a 1-line note on what you actually heard for steps 3–7.
+
+---
+
+## 2. Engine A: System voices via Web Speech (`window.speechSynthesis`)
+
+### Pre-test research & known platform quirks
+- **Async voice loading (`voiceschanged`):** In Chromium/Electron (see [Electron issue #22844](https://github.com/electron/electron/issues/22844)) and WebKit, `speechSynthesis.getVoices()` frequently returns `[]` synchronously on first call until `voiceschanged` fires. Cicero must subscribe to `voiceschanged` and provide a manual refresh button.
+- **Enhanced / Premium Apple voices:** macOS and iOS allow users to download higher-quality voices in *System Settings / Settings → Accessibility → Spoken Content*. However, both Electron/Chromium on macOS and WKWebView/WebKit on iOS have a history of hiding some downloaded Enhanced/Premium voices or exposing only compact/default voices to `speechSynthesis.getVoices()` (see [WebKit Bug 290497](https://bugs.webkit.org/show_bug.cgi?id=290497), [Electron issue #22844](https://github.com/electron/electron/issues/22844)). **Must be verified directly on your Mac and iPhone.**
+- **Long-utterance cutoffs:** Chromium-based runtimes (including Electron) are known to stall or drop long single utterances (~15 seconds) if not chunked. Phase 1 will segment by sentence via `Intl.Segmenter` regardless of Phase 0 results, so each utterance stays short.
+- **Pause/resume & boundary events:** `speechSynthesis.pause()` / `resume()` and `utterance.onboundary` (`word` / `sentence`) vary significantly between Electron (macOS) and WKWebView (iOS). On iOS, `onboundary` may fire per word, per sentence, or not at all depending on the voice; `pause()` can behave inconsistently with certain voices.
+
+### Measured results (to be filled from your reports)
+
+| Check | macOS (Obsidian Desktop) | iOS (Obsidian Mobile) |
+|---|---|---|
+| `speechSynthesis` available | *Unverified* | *Unverified* |
+| `getVoices()` sync count / `voiceschanged` required | *Unverified* | *Unverified* |
+| Total voices / `localService: true` count | *Unverified* | *Unverified* |
+| Downloaded Enhanced / Premium Apple voices visible | *Unverified* | *Unverified* |
+| `pause()` / `resume()` reliable | *Unverified* | *Unverified* |
+| `cancel()` immediate & clean | *Unverified* | *Unverified* |
+| Long utterance (~65s) completes without cutoff | *Unverified* | *Unverified* |
+| `onboundary` precision (`word` / `sentence` / none) | *Unverified* | *Unverified* |
+| App switch behaviour | *Unverified* | *Unverified* |
+| Screen lock behaviour | *Unverified* | *Unverified* |
+| Offline (Airplane Mode / no Wi-Fi) | *Unverified* | *Unverified* |
+
+---
+
+## 3. Engine B: Optional local neural voice (`onnxruntime-web`)
+
+Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** running via `onnxruntime-web` (WASM, or WebGPU if available), where weights would be downloaded once on explicit user action from a pinned URL with SHA-256 verification and cached locally.
+
+### Candidate comparison
+
+| Dimension | Kokoro-82M (`onnx-community/Kokoro-82M-ONNX`) | Piper (`rhasspy/piper` / `OHF-Voice/piper1-gpl`) |
+|---|---|---|
+| **Model size** | `q8` ~93 MB; `q8f16` ~86 MB; `fp16` ~163 MB; `fp32` ~326 MB ([Hugging Face ONNX builds](https://huggingface.co/onnx-community/Kokoro-82M-ONNX)) | ~10–75 MB per voice depending on quality tier (low/medium/high) |
+| **Runtime overhead** | `onnxruntime-web` WASM (~2–5 MB) + JS wrapper | `onnxruntime-web` WASM (~2–5 MB) + compiled phonemizer WASM |
+| **Code & runtime licence** | `onnxruntime-web`: MIT; `kokoro-js`: MIT | Original `rhasspy/piper`: MIT, but active `OHF-Voice/piper1-gpl` and **eSpeak-ng** phonemizer are **GPL-3.0** |
+| **Weights licence** | **Apache-2.0** ([hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)) | Varies by voice dataset (commonly MIT or CC-BY; must verify per voice) |
+| **Memory footprint (browser/WASM)** | ~300–600 MB RAM active spike for `q8` (model + linear WASM heap + tensors) | ~100–300 MB RAM depending on voice & WASM heap |
+| **First-audio latency (desktop)** | *Unverified in Obsidian* (typically ~0.3–1.5s per sentence on Apple Silicon with WebGPU/multi-threaded WASM; much slower single-threaded) | *Unverified in Obsidian* (typically <0.5s on desktop CPU) |
+| **Real-time factor (desktop)** | *Unverified in Obsidian* (RTF < 1.0 achievable on Apple Silicon with WebGPU or multi-threaded WASM) | *Unverified in Obsidian* (RTF < 0.3 on desktop CPU) |
+| **Real-time factor & latency (iPhone)** | *Unverified in Obsidian* (expected poor or OOM without WebGPU + `SharedArrayBuffer`) | *Unverified in Obsidian* (high OOM / single-thread risk in WKWebView) |
+| **Licence fit for MIT plugin** | **Good** (Apache-2.0 weights + MIT runtime, provided phonemizer avoids GPL) | **Risky / Poor** (eSpeak-ng dependency is GPL-3.0, incompatible with bundling into an MIT plugin) |
+
+### Key Obsidian WebView constraints for Engine B
+1. **No cross-origin isolation (`SharedArrayBuffer`):** Multi-threaded `onnxruntime-web` WASM requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Obsidian’s Electron and iOS WKWebView shells do not generally expose `crossOriginIsolated === true`. Without `SharedArrayBuffer`, WASM falls back to **single-threaded execution**, which severely degrades real-time factor. (The Phase 0 diagnostic modal probes `SharedArrayBuffer`, `crossOriginIsolated`, and `navigator.gpu` on both devices so we have tested facts.)
+2. **iOS WKWebView memory ceiling:** iOS aggressively terminates WKWebView content processes that climb toward ~1 GB total RAM (Obsidian’s own UI + vault + CodeMirror + plugins already use a substantial share). Loading an ~86–93 MB quantized ONNX model plus WASM linear memory (~300–600 MB spike) risks crashing Obsidian on iPhone, especially alongside known WebKit WASM memory retention issues.
+3. **Storage & sync hazard:** Caching ~90 MB of weights inside `.obsidian/plugins/cicero/` will be synced across devices if the user syncs plugin folders via Obsidian Sync or iCloud unless carefully excluded or stored outside synced paths.
+
+### iOS viability verdict for Engine B
+**Not viable on iOS/iPadOS** as a reliable built-in engine today due to WKWebView memory limits, single-threaded WASM fallback (no `SharedArrayBuffer`), and WebKit WASM memory pressure. On **macOS desktop**, Kokoro-82M (`q8` / `q8f16`, Apache-2.0) is **potentially viable as an optional desktop-only engine** if the Phase 0 probe confirms WebGPU is available in Obsidian’s Electron shell (and if we solve non-GPL phonemization and avoid syncing large weight files).
+
+---
+
+## 4. Highlight precision, background/lock limits, and offline behaviour
+
+- **Highlight precision:** Sentence-level highlighting is guaranteed by our Phase 1 `Intl.Segmenter` sentence queue (we know the exact source range of each queued sentence). Word-level highlighting requires reliable `utterance.onboundary` (`name === 'word'`) with accurate `charIndex` / `charLength`; we will enable word highlighting **only** if Phase 0 confirms it works cleanly (and behind a toggle).
+- **Background & screen lock:** *Unverified.* Expected: macOS Electron continues speaking on app switch; iOS WKWebView typically suspends Web Speech when backgrounded or when the screen locks (lock-screen controls are out of scope for Phase 1).
+- **Offline:** *Unverified.* Local system voices (`localService: true`) should work completely offline; non-local voices will fail or stall offline and should be clearly marked or deprioritised.
+
+---
+
+## 5. Provisional recommendation & risks
+
+### Recommended architecture (pending your Mac & iPhone reports)
+**System voices only (Engine A) for Phase 1 alpha**, designed behind a clean `SpeechEngine` interface so an optional desktop-only Engine B (Kokoro-82M ONNX via WebGPU) can be added in Phase 2 without rewriting the player, queue, or highlights.
+
+Why:
+- Works on both **macOS and iOS/iPadOS** (`isDesktopOnly: false`, pending iOS verification) with zero runtime dependencies, zero model downloads, and zero sync bloat.
+- Respects the MIT licence cleanly (no GPL `espeak-ng` entanglement).
+- Avoids iOS WKWebView OOM crashes.
+
+### Key risks
+1. **Apple Enhanced/Premium voices hidden from Web Speech:** If macOS or iOS hides downloaded Enhanced voices, default compact voices may sound robotic. Mitigation: document Accessibility voice setup honestly in Settings (noting OS/WebView limits) and keep the engine interface ready for optional desktop Kokoro-82M later.
+2. **Broken `pause()` / `resume()` on iOS or Electron:** If `speechSynthesis.pause()` is unreliable on either platform, Phase 1 can implement pause cleanly at the **sentence-queue level** (cancel current utterance on pause, restart current sentence on resume) as a fallback.
+3. **Stale callbacks after `cancel()`:** Web Speech frequently fires `onerror("interrupted")` or `onend` asynchronously after `cancel()`. Mitigation: strict session-ID tracking in the Phase 1 state machine.
+4. **Minimum Obsidian version:** Recommend **`1.5.0`** (ships Electron / Chromium and iOS WebKit with `Intl.Segmenter`, CodeMirror 6, and modern CSS safe-area variables; we can raise to `1.6.0+` if needed during Phase 1).
