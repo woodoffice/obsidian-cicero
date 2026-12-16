@@ -212,6 +212,11 @@ export class PlaybackController {
     this.speakCurrent();
   }
 
+  repeat(): void {
+    if (this.segments.length === 0) return;
+    this.speakCurrent();
+  }
+
   setRate(rate: number): void {
     this.rate = rate;
     if (this.state === 'playing' || this.state === 'starting') {

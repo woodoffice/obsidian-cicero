@@ -993,6 +993,10 @@ var PlaybackController = class {
     }
     this.speakCurrent();
   }
+  repeat() {
+    if (this.segments.length === 0) return;
+    this.speakCurrent();
+  }
   setRate(rate) {
     this.rate = rate;
     if (this.state === "playing" || this.state === "starting") {
@@ -1339,20 +1343,17 @@ var PlayerBar = class {
   callbacks;
   containerEl = null;
   hostContainerEl = null;
-  playPauseBtn = null;
   prevBtn = null;
+  repeatBtn = null;
+  playPauseBtn = null;
   nextBtn = null;
   speedBtn = null;
   speedLabelEl = null;
-  progressEl = null;
   currentRate = 1;
+  collapsed = false;
   constructor(callbacks) {
     this.callbacks = callbacks;
   }
-  /**
-   * Mounts the reading toolbar inside `viewContainerEl`, directly before `viewContentEl`
-   * (immediately beneath Obsidian's note header toolbar).
-   */
   mount(viewContainerEl, viewContentEl) {
     if (this.hostContainerEl === viewContainerEl && this.containerEl) return;
     this.unmount();
@@ -1370,27 +1371,34 @@ var PlayerBar = class {
       viewContainerEl.prepend(toolbar);
     }
     this.containerEl = toolbar;
-    const leftGroup = toolbar.createDiv({ cls: "cicero-toolbar-left" });
-    const transportGroup = leftGroup.createDiv({ cls: "cicero-toolbar-group" });
-    this.playPauseBtn = this.createIconButton(
-      transportGroup,
-      "circle-play",
-      "Play",
-      () => this.callbacks.onTogglePlayPause()
-    );
+    const group = toolbar.createDiv({ cls: "cicero-toolbar-controls" });
+    const transport = group.createDiv({ cls: "cicero-toolbar-group" });
     this.prevBtn = this.createIconButton(
-      transportGroup,
+      transport,
       "skip-back",
       "Previous sentence",
       () => this.callbacks.onPrevious()
     );
+    this.repeatBtn = this.createIconButton(
+      transport,
+      "rotate-ccw",
+      "Repeat sentence",
+      () => this.callbacks.onRepeat()
+    );
+    this.playPauseBtn = this.createIconButton(
+      transport,
+      "circle-play",
+      "Play",
+      () => this.callbacks.onTogglePlayPause(),
+      "cicero-play-btn"
+    );
     this.nextBtn = this.createIconButton(
-      transportGroup,
+      transport,
       "skip-forward",
       "Next sentence",
       () => this.callbacks.onNext()
     );
-    this.speedBtn = leftGroup.createEl("button", {
+    this.speedBtn = group.createEl("button", {
       cls: "cicero-speed-btn",
       attr: {
         type: "button",
@@ -1409,28 +1417,23 @@ var PlayerBar = class {
       event.preventDefault();
       this.openSpeedMenu();
     });
-    toolbar.createDiv({ cls: "cicero-toolbar-spacer" });
-    const rightGroup = toolbar.createDiv({ cls: "cicero-toolbar-right" });
-    this.progressEl = rightGroup.createEl("button", {
-      cls: "cicero-progress",
-      attr: {
-        type: "button",
-        "aria-live": "polite",
-        "aria-label": "Scroll to current sentence",
-        title: "Scroll to current sentence"
-      }
-    });
-    this.progressEl.addEventListener("click", () => this.callbacks.onResumeFollow?.());
     this.createIconButton(
-      rightGroup,
+      group,
       "x",
       "Close player and stop reading",
       () => this.callbacks.onStop()
     );
   }
+  isOpen() {
+    return Boolean(this.containerEl && !this.collapsed && !this.containerEl.hasClass("cicero-hidden"));
+  }
+  setCollapsed(collapsed, snapshot) {
+    this.collapsed = collapsed;
+    this.update(snapshot);
+  }
   update(snapshot) {
     if (!this.containerEl) return;
-    const visible = snapshot.state !== "idle";
+    const visible = snapshot.state !== "idle" && !this.collapsed;
     this.containerEl.toggleClass("cicero-hidden", !visible);
     if (!visible) return;
     this.currentRate = snapshot.rate;
@@ -1445,31 +1448,27 @@ var PlayerBar = class {
     if (this.prevBtn) {
       this.prevBtn.disabled = snapshot.totalSegments === 0 || snapshot.currentIndex <= 0;
     }
+    if (this.repeatBtn) {
+      this.repeatBtn.disabled = snapshot.totalSegments === 0;
+    }
     if (this.nextBtn) {
       this.nextBtn.disabled = snapshot.totalSegments === 0 || snapshot.currentIndex + 1 >= snapshot.totalSegments;
     }
     if (this.speedLabelEl) {
       this.speedLabelEl.setText(formatSpeed(snapshot.rate));
     }
-    if (this.progressEl) {
-      if (snapshot.totalSegments > 0) {
-        const current = Math.min(snapshot.currentIndex + 1, snapshot.totalSegments);
-        this.progressEl.setText(`${current} / ${snapshot.totalSegments}`);
-      } else {
-        this.progressEl.setText("");
-      }
-    }
   }
   unmount() {
     this.containerEl?.remove();
     this.containerEl = null;
     this.hostContainerEl = null;
-    this.playPauseBtn = null;
     this.prevBtn = null;
+    this.repeatBtn = null;
+    this.playPauseBtn = null;
     this.nextBtn = null;
     this.speedBtn = null;
     this.speedLabelEl = null;
-    this.progressEl = null;
+    this.collapsed = false;
   }
   openSpeedMenu() {
     if (!this.speedBtn) return;
@@ -1485,9 +1484,10 @@ var PlayerBar = class {
     const rect = this.speedBtn.getBoundingClientRect();
     menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
   }
-  createIconButton(parent, icon, label, onClick) {
+  createIconButton(parent, icon, label, onClick, extraClass) {
+    const cls = extraClass ? `cicero-icon-btn ${extraClass} clickable-icon` : "cicero-icon-btn clickable-icon";
     const btn = parent.createEl("button", {
-      cls: "cicero-icon-btn clickable-icon",
+      cls,
       attr: { type: "button", "aria-label": label, title: label }
     });
     (0, import_obsidian.setIcon)(btn, icon);
@@ -2013,6 +2013,8 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   previewActive = false;
   previewToken = 0;
   previewStateCallback = null;
+  headerActions = /* @__PURE__ */ new Map();
+  activePlaybackView = null;
   async onload() {
     await this.loadSettings();
     this.engine = new WebSpeechEngine();
@@ -2021,39 +2023,38 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       this.userScrolledAway = true;
     });
     this.playerBar = new PlayerBar({
-      onTogglePlayPause: () => this.controller.togglePlayPause(),
       onPrevious: () => {
         this.userScrolledAway = false;
         this.controller.previous();
       },
+      onRepeat: () => {
+        this.userScrolledAway = false;
+        this.controller.repeat();
+      },
+      onTogglePlayPause: () => this.controller.togglePlayPause(),
       onNext: () => {
         this.userScrolledAway = false;
         this.controller.next();
       },
-      onStop: () => this.stopPlayback(),
       onRateChange: (rate) => {
         this.settings.speed = rate;
         this.applyRateChange(rate);
         void this.saveSettings();
       },
-      onResumeFollow: () => this.resumeFollow()
+      onStop: () => this.stopPlayback()
     });
     this.unsubscribeController = this.controller.subscribe((snapshot) => {
       this.handleSnapshot(snapshot);
     });
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
-    this.addRibbonIcon("volume-2", "Read note with Cicero", () => {
+    this.addRibbonIcon("speech", "Read note with Cicero", () => {
       const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
       if (!view) {
         new import_obsidian3.Notice("Open a note to read aloud.");
         return;
       }
-      if (view.editor.somethingSelected()) {
-        this.readSelection(view);
-      } else {
-        this.readNote(view);
-      }
+      this.handleHeaderTrigger(view);
     });
     this.addCommand({
       id: "read-selection",
@@ -2120,6 +2121,14 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       }
     });
     this.addCommand({
+      id: "repeat-sentence",
+      name: "Repeat sentence",
+      callback: () => {
+        this.userScrolledAway = false;
+        this.controller.repeat();
+      }
+    });
+    this.addCommand({
       id: "next-sentence",
       name: "Next sentence",
       callback: () => {
@@ -2133,11 +2142,11 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         if (!view) return;
         if (editor.somethingSelected()) {
           menu.addItem((item) => {
-            item.setTitle("Read selection with Cicero").setIcon("volume-2").onClick(() => this.readSelection(view));
+            item.setTitle("Read selection with Cicero").setIcon("speech").onClick(() => this.readSelection(view));
           });
         }
         menu.addItem((item) => {
-          item.setTitle("Read from here with Cicero").setIcon("volume-2").onClick(() => this.readFromCursor(view));
+          item.setTitle("Read from here with Cicero").setIcon("speech").onClick(() => this.readFromCursor(view));
         });
       })
     );
@@ -2181,10 +2190,24 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         const view = leaf?.view;
         const filePath = view instanceof import_obsidian3.MarkdownView ? view.file?.path ?? null : null;
         this.stopIfNoteChanged(filePath);
+        this.syncHeaderActions();
       })
     );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.syncHeaderActions();
+      })
+    );
+    this.app.workspace.onLayoutReady(() => {
+      this.syncHeaderActions();
+    });
   }
   onunload() {
+    for (const btn of this.headerActions.values()) {
+      btn.remove();
+    }
+    this.headerActions.clear();
+    this.activePlaybackView = null;
     this.highlightBridge?.dispose();
     this.playerBar?.unmount();
     this.unsubscribeController?.();
@@ -2308,10 +2331,12 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   startInView(view, origin, extracted, segments, startIndex) {
     this.stopPreview();
     const filePath = view.file?.path ?? "";
+    this.activePlaybackView = view;
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
     this.highlightBridge.setTargetContainer(view.containerEl);
     this.playerBar.mount(view.containerEl, view.contentEl);
+    this.playerBar.setCollapsed(false, this.controller.getSnapshot());
     this.controller.startSession({
       filePath,
       origin,
@@ -2321,11 +2346,57 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       rate: this.settings.speed,
       voicePreference: toVoicePreference(this.settings)
     });
+    this.updateHeaderActionStates(this.controller.getSnapshot());
   }
-  resumeFollow() {
-    this.userScrolledAway = false;
-    this.lastFollowedSegmentIndex = -1;
-    this.handleSnapshot(this.controller.getSnapshot());
+  handleHeaderTrigger(view) {
+    const snap = this.controller.getSnapshot();
+    const filePath = view.file?.path ?? "";
+    if (snap.state !== "idle" && snap.filePath === filePath) {
+      this.playerBar.setCollapsed(this.playerBar.isOpen(), snap);
+      this.updateHeaderActionStates(snap);
+      return;
+    }
+    if (view.editor.somethingSelected()) {
+      this.readSelection(view);
+    } else {
+      this.readNote(view);
+    }
+  }
+  syncHeaderActions() {
+    const liveViews = /* @__PURE__ */ new Set();
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf.view instanceof import_obsidian3.MarkdownView) {
+        liveViews.add(leaf.view);
+        if (!this.headerActions.has(leaf.view)) {
+          const btn = leaf.view.addAction("speech", "Read aloud with Cicero", () => {
+            this.handleHeaderTrigger(leaf.view);
+          });
+          btn.addClass("cicero-header-action");
+          this.headerActions.set(leaf.view, btn);
+        }
+      }
+    });
+    for (const [view, btn] of this.headerActions.entries()) {
+      if (!liveViews.has(view)) {
+        btn.remove();
+        this.headerActions.delete(view);
+      }
+    }
+    this.updateHeaderActionStates(this.controller.getSnapshot());
+  }
+  updateHeaderActionStates(snapshot) {
+    const isPlaying = snapshot.state === "playing" || snapshot.state === "starting";
+    const isActiveSession = snapshot.state !== "idle";
+    const isOpen = isActiveSession && this.playerBar.isOpen();
+    for (const [view, btn] of this.headerActions.entries()) {
+      const isTarget = isActiveSession && (view === this.activePlaybackView || Boolean(snapshot.filePath) && view.file?.path === snapshot.filePath);
+      btn.toggleClass("cicero-header-open", isTarget && isOpen);
+      btn.toggleClass("cicero-header-playing", isTarget && isPlaying);
+      btn.setAttribute("aria-expanded", String(isTarget && isOpen));
+      const label = !isTarget ? "Read aloud with Cicero" : isOpen ? "Hide Cicero controls" : isPlaying ? "Show Cicero controls (reading)" : "Show Cicero controls (paused)";
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+    }
   }
   stopIfNoteChanged(nextFilePath) {
     const snap = this.controller.getSnapshot();
@@ -2336,12 +2407,15 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   }
   stopPlayback() {
     this.controller.stop();
+    this.activePlaybackView = null;
     this.highlightBridge.setTargetContainer(null);
     this.lastFollowedSegmentIndex = -1;
     this.playerBar.unmount();
+    this.updateHeaderActionStates(this.controller.getSnapshot());
   }
   handleSnapshot(snapshot) {
     this.playerBar.update(snapshot);
+    this.updateHeaderActionStates(snapshot);
     if (snapshot.state === "idle" || snapshot.state === "completed" || snapshot.state === "error" || !snapshot.highlightValid || !snapshot.currentSegment || this.settings.highlightStyle === "off") {
       this.highlightBridge.clearAll();
       return;

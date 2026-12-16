@@ -353,4 +353,31 @@ describe('PlaybackController', () => {
     expect(engine.calls.length).toBe(callsBeforeResume + 1);
     expect(controller.getSnapshot().currentIndex).toBe(0);
   });
+
+  it('repeats the current sentence cleanly without advancing index', () => {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    const { extracted, segments } = makeFixture('First. Second. Third.');
+
+    controller.startSession({
+      filePath: 'note.md',
+      origin: 'note',
+      extracted,
+      segments,
+      startIndex: 1,
+      rate: 1.5,
+      voicePreference: { voiceId: '', voiceName: '', voiceLang: '' },
+    });
+    const firstCall = engine.latest();
+    firstCall.callbacks.onStart();
+
+    controller.repeat();
+    expect(controller.getSnapshot().currentIndex).toBe(1);
+    expect(engine.latest().request.text).toBe('Second.');
+    expect(engine.latest().request.rate).toBe(1.5);
+
+    // Stale end from prior utterance must be ignored
+    firstCall.callbacks.onEnd();
+    expect(controller.getSnapshot().currentIndex).toBe(1);
+  });
 });

@@ -35,6 +35,8 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   private previewActive = false;
   private previewToken = 0;
   private previewStateCallback: ((playing: boolean) => void) | null = null;
+  private readonly headerActions = new Map<MarkdownView, HTMLElement>();
+  private activePlaybackView: MarkdownView | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -46,22 +48,25 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     });
 
     this.playerBar = new PlayerBar({
-      onTogglePlayPause: () => this.controller.togglePlayPause(),
       onPrevious: () => {
         this.userScrolledAway = false;
         this.controller.previous();
       },
+      onRepeat: () => {
+        this.userScrolledAway = false;
+        this.controller.repeat();
+      },
+      onTogglePlayPause: () => this.controller.togglePlayPause(),
       onNext: () => {
         this.userScrolledAway = false;
         this.controller.next();
       },
-      onStop: () => this.stopPlayback(),
       onRateChange: rate => {
         this.settings.speed = rate;
         this.applyRateChange(rate);
         void this.saveSettings();
       },
-      onResumeFollow: () => this.resumeFollow(),
+      onStop: () => this.stopPlayback(),
     });
 
     this.unsubscribeController = this.controller.subscribe(snapshot => {
@@ -71,17 +76,13 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
 
-    this.addRibbonIcon('volume-2', 'Read note with Cicero', () => {
+    this.addRibbonIcon('speech', 'Read note with Cicero', () => {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (!view) {
         new Notice('Open a note to read aloud.');
         return;
       }
-      if (view.editor.somethingSelected()) {
-        this.readSelection(view);
-      } else {
-        this.readNote(view);
-      }
+      this.handleHeaderTrigger(view);
     });
 
     this.addCommand({
@@ -155,6 +156,15 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     });
 
     this.addCommand({
+      id: 'repeat-sentence',
+      name: 'Repeat sentence',
+      callback: () => {
+        this.userScrolledAway = false;
+        this.controller.repeat();
+      },
+    });
+
+    this.addCommand({
       id: 'next-sentence',
       name: 'Next sentence',
       callback: () => {
@@ -172,7 +182,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
           menu.addItem(item => {
             item
               .setTitle('Read selection with Cicero')
-              .setIcon('volume-2')
+              .setIcon('speech')
               .onClick(() => this.readSelection(view));
           });
         }
@@ -180,7 +190,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         menu.addItem(item => {
           item
             .setTitle('Read from here with Cicero')
-            .setIcon('volume-2')
+            .setIcon('speech')
             .onClick(() => this.readFromCursor(view));
         });
       }),
@@ -232,11 +242,27 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         const view = leaf?.view;
         const filePath = view instanceof MarkdownView ? view.file?.path ?? null : null;
         this.stopIfNoteChanged(filePath);
+        this.syncHeaderActions();
       }),
     );
+
+    this.registerEvent(
+      this.app.workspace.on('layout-change', () => {
+        this.syncHeaderActions();
+      }),
+    );
+
+    this.app.workspace.onLayoutReady(() => {
+      this.syncHeaderActions();
+    });
   }
 
   onunload(): void {
+    for (const btn of this.headerActions.values()) {
+      btn.remove();
+    }
+    this.headerActions.clear();
+    this.activePlaybackView = null;
     this.highlightBridge?.dispose();
     this.playerBar?.unmount();
     this.unsubscribeController?.();
@@ -386,11 +412,13 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   ): void {
     this.stopPreview();
     const filePath = view.file?.path ?? '';
+    this.activePlaybackView = view;
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
 
     this.highlightBridge.setTargetContainer(view.containerEl);
     this.playerBar.mount(view.containerEl, view.contentEl);
+    this.playerBar.setCollapsed(false, this.controller.getSnapshot());
 
     this.controller.startSession({
       filePath,
@@ -401,12 +429,75 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       rate: this.settings.speed,
       voicePreference: toVoicePreference(this.settings),
     });
+    this.updateHeaderActionStates(this.controller.getSnapshot());
   }
 
-  private resumeFollow(): void {
-    this.userScrolledAway = false;
-    this.lastFollowedSegmentIndex = -1;
-    this.handleSnapshot(this.controller.getSnapshot());
+  private handleHeaderTrigger(view: MarkdownView): void {
+    const snap = this.controller.getSnapshot();
+    const filePath = view.file?.path ?? '';
+
+    if (snap.state !== 'idle' && snap.filePath === filePath) {
+      this.playerBar.setCollapsed(this.playerBar.isOpen(), snap);
+      this.updateHeaderActionStates(snap);
+      return;
+    }
+
+    if (view.editor.somethingSelected()) {
+      this.readSelection(view);
+    } else {
+      this.readNote(view);
+    }
+  }
+
+  private syncHeaderActions(): void {
+    const liveViews = new Set<MarkdownView>();
+    this.app.workspace.iterateAllLeaves(leaf => {
+      if (leaf.view instanceof MarkdownView) {
+        liveViews.add(leaf.view);
+        if (!this.headerActions.has(leaf.view)) {
+          const btn = leaf.view.addAction('speech', 'Read aloud with Cicero', () => {
+            this.handleHeaderTrigger(leaf.view as MarkdownView);
+          });
+          btn.addClass('cicero-header-action');
+          this.headerActions.set(leaf.view, btn);
+        }
+      }
+    });
+
+    for (const [view, btn] of this.headerActions.entries()) {
+      if (!liveViews.has(view)) {
+        btn.remove();
+        this.headerActions.delete(view);
+      }
+    }
+
+    this.updateHeaderActionStates(this.controller.getSnapshot());
+  }
+
+  private updateHeaderActionStates(snapshot: PlaybackSnapshot): void {
+    const isPlaying = snapshot.state === 'playing' || snapshot.state === 'starting';
+    const isActiveSession = snapshot.state !== 'idle';
+    const isOpen = isActiveSession && this.playerBar.isOpen();
+
+    for (const [view, btn] of this.headerActions.entries()) {
+      const isTarget =
+        isActiveSession &&
+        (view === this.activePlaybackView || (Boolean(snapshot.filePath) && view.file?.path === snapshot.filePath));
+
+      btn.toggleClass('cicero-header-open', isTarget && isOpen);
+      btn.toggleClass('cicero-header-playing', isTarget && isPlaying);
+      btn.setAttribute('aria-expanded', String(isTarget && isOpen));
+
+      const label = !isTarget
+        ? 'Read aloud with Cicero'
+        : isOpen
+          ? 'Hide Cicero controls'
+          : isPlaying
+            ? 'Show Cicero controls (reading)'
+            : 'Show Cicero controls (paused)';
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('title', label);
+    }
   }
 
   private stopIfNoteChanged(nextFilePath: string | null): void {
@@ -419,13 +510,16 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
   private stopPlayback(): void {
     this.controller.stop();
+    this.activePlaybackView = null;
     this.highlightBridge.setTargetContainer(null);
     this.lastFollowedSegmentIndex = -1;
     this.playerBar.unmount();
+    this.updateHeaderActionStates(this.controller.getSnapshot());
   }
 
   private handleSnapshot(snapshot: PlaybackSnapshot): void {
     this.playerBar.update(snapshot);
+    this.updateHeaderActionStates(snapshot);
 
     if (
       snapshot.state === 'idle' ||

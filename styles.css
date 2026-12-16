@@ -12,6 +12,15 @@
   border-radius: 2px;
 }
 
+.cicero-header-action.cicero-header-open {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.cicero-header-action.cicero-header-playing {
+  color: var(--text-accent);
+}
+
 .cicero-toolbar {
   flex: 0 0 auto;
   display: flex;
@@ -24,26 +33,16 @@
   user-select: none;
 }
 
-.cicero-toolbar-left {
-  display: flex;
+.cicero-toolbar-controls {
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
 
 .cicero-toolbar-group {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.cicero-toolbar-spacer {
-  flex: 1 1 auto;
-}
-
-.cicero-toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
 }
 
 .cicero-icon-btn {
@@ -64,6 +63,15 @@
 .cicero-icon-btn svg {
   width: 16px;
   height: 16px;
+}
+
+.cicero-play-btn {
+  color: var(--text-normal);
+}
+
+.cicero-play-btn svg {
+  width: 18px;
+  height: 18px;
 }
 
 .cicero-icon-btn:hover:not(:disabled) {
@@ -115,26 +123,6 @@
 .cicero-speed-chevron svg {
   width: 14px;
   height: 14px;
-}
-
-.cicero-progress {
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: normal;
-  color: var(--text-muted);
-  white-space: nowrap;
-  background: transparent;
-  border: none;
-  padding: 2px 6px;
-  border-radius: var(--radius-s);
-  box-shadow: none;
-  cursor: pointer;
-}
-
-.cicero-progress:hover {
-  color: var(--text-normal);
-  background: var(--background-modifier-hover);
 }
 
 /* Settings */
