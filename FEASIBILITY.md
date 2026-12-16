@@ -66,8 +66,8 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 | Dimension | Kokoro-82M (`onnx-community/Kokoro-82M-ONNX`) | Piper (`rhasspy/piper` / `OHF-Voice/piper1-gpl`) |
 |---|---|---|
 | **Model size** | `q8` ~93 MB; `q8f16` ~86 MB; `fp16` ~163 MB; `fp32` ~326 MB ([Hugging Face ONNX builds](https://huggingface.co/onnx-community/Kokoro-82M-ONNX)) | ~10–75 MB per voice depending on quality tier (low/medium/high) |
-| **Runtime overhead** | `onnxruntime-web` WASM (~2–5 MB) + JS wrapper | `onnxruntime-web` WASM (~2–5 MB) + compiled phonemizer WASM |
-| **Code & runtime licence** | `onnxruntime-web`: MIT; `kokoro-js`: MIT | Original `rhasspy/piper`: MIT, but active `OHF-Voice/piper1-gpl` and **eSpeak-ng** phonemizer are **GPL-3.0** |
+| **Runtime overhead** | `onnxruntime-web` WebGPU WASM **29.5 MB** (WASM-only **14.8 MB**) + JS wrapper | `onnxruntime-web` WASM (**14.8 MB**) + compiled phonemizer WASM |
+| **Code & runtime licence** | `onnxruntime-web`: MIT; `kokoro-js`: **Apache-2.0** (GPL-3.0 issue is **eSpeak NG** inside `phonemizer`) | Original `rhasspy/piper`: MIT, but active `OHF-Voice/piper1-gpl` and **eSpeak NG** phonemizer are **GPL-3.0** |
 | **Weights licence** | **Apache-2.0** ([hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)) | Varies by voice dataset (commonly MIT or CC-BY; must verify per voice) |
 | **Memory footprint (browser/WASM)** | ~300–600 MB RAM active spike for `q8` (model + linear WASM heap + tensors) | ~100–300 MB RAM depending on voice & WASM heap |
 | **First-audio latency (desktop)** | *Unverified in Obsidian* (typically ~0.3–1.5s per sentence on Apple Silicon with WebGPU/multi-threaded WASM; much slower single-threaded) | *Unverified in Obsidian* (typically <0.5s on desktop CPU) |
@@ -76,17 +76,17 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 | **Licence fit for MIT plugin** | **Good** (Apache-2.0 weights + MIT runtime, provided phonemizer avoids GPL) | **Risky / Poor** (eSpeak-ng dependency is GPL-3.0, incompatible with bundling into an MIT plugin) |
 
 ### Key Obsidian WebView & distribution constraints for Engine B
-1. **Obsidian 3-file release & no-remote-code policy (blocker for bundled ONNX):** Obsidian community plugins only distribute `main.js`, `manifest.json`, and `styles.css`. `onnxruntime-web` (WebGPU) requires `ort-wasm-simd-threaded.jsep.wasm`, which is **18–28 MB uncompressed** (v1.19–v1.31). Downloading that `.wasm` binary at runtime violates Obsidian's **no remote code** policy; base64-inlining it into `main.js` produces a ~35 MB plugin bundle, violating *"no big runtime deps"* and risking community review rejection.
-2. **Phonemizer licence:** `kokoro-js` depends on `phonemizer` (which wraps `espeak-ng` WASM under **GPL-3.0**) plus `@huggingface/transformers`, which conflicts with a clean MIT-licensed plugin unless replaced with a custom MIT English G2P phonemizer.
+1. **Obsidian 3-file release & no-remote-code policy (blocker for bundled ONNX):** Obsidian community plugins only distribute `main.js`, `manifest.json`, and `styles.css`. `onnxruntime-web` WebGPU requires `ort-wasm-simd-threaded.jsep.wasm` (**29.5 MB** uncompressed; WASM-only is **14.8 MB**). Downloading that `.wasm` binary at runtime violates Obsidian's **no remote code** policy; base64-inlining it into `main.js` produces a ~40 MB plugin bundle, violating *"no big runtime deps"* and risking community review rejection.
+2. **Phonemizer licence:** While `kokoro-js` itself is **Apache-2.0**, it depends on `phonemizer`, which embeds **eSpeak NG** WASM under **GPL-3.0** (plus `@huggingface/transformers`), conflicting with a clean MIT-licensed plugin unless replaced with a custom MIT English G2P phonemizer.
 3. **No cross-origin isolation (`SharedArrayBuffer`):** Multi-threaded `onnxruntime-web` WASM requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. While macOS Desktop confirmed `WebGPU: available`, iOS WKWebView lacks cross-origin isolation and falls back to slow single-threaded WASM.
 4. **iOS WKWebView memory ceiling:** iOS aggressively terminates WKWebView content processes that climb toward ~1 GB total RAM. Loading an ~86–93 MB quantized ONNX model plus WASM linear memory (~300–600 MB spike) risks crashing Obsidian on iPhone.
 5. **Storage & sync hazard:** Caching ~90 MB of weights inside `.obsidian/plugins/cicero/` will be synced across devices if the user syncs plugin folders via Obsidian Sync or iCloud unless stored outside synced paths.
 
 ### Engine B verdict (final for v1)
 **Dropped for v1.** Bundling `onnxruntime-web` + Kokoro-82M or Piper is not viable for an MIT-licensed Obsidian Community Plugin because:
-1. **WASM size:** `ort-wasm-simd-threaded.jsep.wasm` is **18–28 MB uncompressed** (~35 MB inlined into `main.js`), breaking our small-bundle / zero-runtime-dep constraint.
+1. **WASM size:** `onnxruntime-web` WebGPU WASM is **29.5 MB** (WASM-only **14.8 MB**), breaking our small-bundle / zero-runtime-dep constraint.
 2. **No-remote-code policy:** Downloading `.wasm` execution binaries at runtime from a CDN or GitHub violates Obsidian’s developer policies and our own hard rules.
-3. **Licence conflict:** `kokoro-js`’s `phonemizer` and Piper’s `espeak-ng` carry **GPL-3.0** dependencies incompatible with a clean MIT plugin bundle.
+3. **Licence conflict:** `eSpeak NG` inside `phonemizer` (used by `kokoro-js`) and Piper carry **GPL-3.0** dependencies incompatible with a clean MIT plugin bundle.
 4. **iOS memory ceiling:** WKWebView memory limits make 86–93 MB ONNX models + WASM linear memory unstable on iPhone.
 
 **Possible v1.1 add-on (out of scope for v1):** Because Cicero keeps the `SpeechEngine` interface clean, an optional **localhost-only** engine (`127.0.0.1` / `localhost`, off by default) can be added in v1.1 for users who run a local speech server on their own machine—without adding runtime dependencies or bloating `main.js`.
@@ -104,12 +104,12 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 ## 5. Provisional recommendation & risks
 
 ### Final v1 architecture
-- **Engine A only (system voices via Web Speech)** behind the `SpeechEngine` interface, with zero runtime dependencies, a tiny `main.js` (~20 KB), and MIT-clean code.
-- **Platforms:** macOS (verified) and iOS/iPadOS (`isDesktopOnly: false` for iPhone testing; flip to `true` only if iOS testing fails). Windows and Android are untested and not claimed.
+- **Engine A only (system voices via Web Speech)** behind the `SpeechEngine` interface, with zero runtime dependencies, `main.js` at **~60 KB unminified**, and MIT-clean code.
+- **Platforms:** macOS (verified) and iOS/iPadOS (target). `isDesktopOnly` stays `true` until iPhone testing passes. Windows and Android are untested and not claimed.
 - **Future v1.1 hook:** Keep `SpeechEngine` clean so an optional localhost-only engine (off by default) can be added later without changing the player, queue, or highlights.
 
 ### Key risks
-1. **Apple Enhanced/Premium voices hidden from Web Speech:** If macOS or iOS hides downloaded Enhanced voices, default compact voices may sound robotic. Mitigation: document Accessibility voice setup honestly in Settings (noting OS/WebView limits) and keep the engine interface ready for optional desktop Kokoro-82M later.
+1. **Apple Enhanced/Premium voices hidden from Web Speech:** If macOS or iOS hides downloaded Enhanced voices, default compact voices may sound robotic. Mitigation: document Accessibility voice setup honestly in Settings (noting OS/WebView limits) and keep `SpeechEngine` ready for an optional v1.1 localhost-only engine.
 2. **Broken `pause()` / `resume()` on iOS or Electron:** If `speechSynthesis.pause()` is unreliable on either platform, Phase 1 can implement pause cleanly at the **sentence-queue level** (cancel current utterance on pause, restart current sentence on resume) as a fallback.
 3. **Stale callbacks after `cancel()`:** Web Speech frequently fires `onerror("interrupted")` or `onend` asynchronously after `cancel()`. Mitigation: strict session-ID tracking in the Phase 1 state machine.
 4. **Minimum Obsidian version:** Recommend **`1.5.0`** (ships Electron / Chromium and iOS WebKit with `Intl.Segmenter`, CodeMirror 6, and modern CSS safe-area variables; we can raise to `1.6.0+` if needed during Phase 1).
