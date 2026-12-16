@@ -1,6 +1,6 @@
 # Cicero — Phase 0 Feasibility
 
-> **Status:** Pre-device-test draft. Everything requiring real audio playback or live Obsidian Mac/iOS execution is explicitly marked **Unverified** until you run the 2-minute test script below and paste back the reports.
+> **Status:** macOS desktop tested (2026-12-16). iOS (iPhone) and macOS background/lock/offline checks remain **Unverified**.
 
 ---
 
@@ -27,21 +27,33 @@ Install the Phase 0 diagnostic build (`main.js`, `manifest.json`, `styles.css`) 
 - **Long-utterance cutoffs:** Chromium-based runtimes (including Electron) are known to stall or drop long single utterances (~15 seconds) if not chunked. Phase 1 will segment by sentence via `Intl.Segmenter` regardless of Phase 0 results, so each utterance stays short.
 - **Pause/resume & boundary events:** `speechSynthesis.pause()` / `resume()` and `utterance.onboundary` (`word` / `sentence`) vary significantly between Electron (macOS) and WKWebView (iOS). On iOS, `onboundary` may fire per word, per sentence, or not at all depending on the voice; `pause()` can behave inconsistently with certain voices.
 
-### Measured results (to be filled from your reports)
+### Measured results (from Phase 0 diagnostic reports)
 
 | Check | macOS (Obsidian Desktop) | iOS (Obsidian Mobile) |
 |---|---|---|
-| `speechSynthesis` available | *Unverified* | *Unverified* |
-| `getVoices()` sync count / `voiceschanged` required | *Unverified* | *Unverified* |
-| Total voices / `localService: true` count | *Unverified* | *Unverified* |
-| Downloaded Enhanced / Premium Apple voices visible | *Unverified* | *Unverified* |
-| `pause()` / `resume()` reliable | *Unverified* | *Unverified* |
-| `cancel()` immediate & clean | *Unverified* | *Unverified* |
-| Long utterance (~65s) completes without cutoff | *Unverified* | *Unverified* |
-| `onboundary` precision (`word` / `sentence` / none) | *Unverified* | *Unverified* |
+| `speechSynthesis` available | **Verified: yes** (`SpeechSynthesisUtterance`: yes) | *Unverified* |
+| `getVoices()` sync count / `voiceschanged` required | **Verified: 185 sync**, `voiceschanged` fired 0 times | *Unverified* |
+| Total voices / `localService: true` count | **Verified: 185 / 185 local** | *Unverified* |
+| Downloaded Enhanced / Premium Apple voices visible | **Verified: yes (5 visible)** — Ava (Premium), Daniel (Enhanced), Jamie (Premium), Serena (Premium), Zoe (Premium) | *Unverified* |
+| `pause()` / `resume()` reliable | **Verified: yes** (`onpause` +4ms, `onresume` +7ms; `synth.paused` updates asynchronously) | *Unverified* |
+| `cancel()` immediate & clean | **Verified: yes** (fires `onerror: interrupted` +2ms after `cancel()`) | *Unverified* |
+| Long utterance (~65s) completes without cutoff | **Partially verified:** ran cleanly past 18.9s (cancelled manually; no 15s cutoff); full 65s completion *Unverified* | *Unverified* |
+| `onboundary` precision (`word` / `sentence` / none) | **Verified: word-level accurate** (`word=18`, `sentence=0` on 18-word short test; exact `charIndex` & `charLength`) | *Unverified* |
 | App switch behaviour | *Unverified* | *Unverified* |
 | Screen lock behaviour | *Unverified* | *Unverified* |
 | Offline (Airplane Mode / no Wi-Fi) | *Unverified* | *Unverified* |
+
+**Audio quality note (from user test on macOS):** Apple **Premium** voices are the lowest acceptable quality bar (compact voices are below acceptable quality unless a user needs a language without a Premium voice).
+
+### Obsidian WebView capability probe (Engine B readiness)
+
+| Capability | macOS (Obsidian Desktop) | iOS (Obsidian Mobile) |
+|---|---|---|
+| `Intl.Segmenter` | **Verified: yes** | *Unverified* |
+| `WebAssembly` / `AudioContext` | **Verified: yes / yes** | *Unverified* |
+| `SharedArrayBuffer` / `crossOriginIsolated` | **Verified: yes / false** | *Unverified* |
+| `WebGPU` (`navigator.gpu` / `requestAdapter`) | **Verified: present / available** | *Unverified* |
+| `hardwareConcurrency` | **Verified: 16** | *Unverified* |
 
 ---
 
@@ -83,13 +95,10 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 
 ## 5. Provisional recommendation & risks
 
-### Recommended architecture (pending your Mac & iPhone reports)
-**System voices only (Engine A) for Phase 1 alpha**, designed behind a clean `SpeechEngine` interface so an optional desktop-only Engine B (Kokoro-82M ONNX via WebGPU) can be added in Phase 2 without rewriting the player, queue, or highlights.
-
-Why:
-- Works on both **macOS and iOS/iPadOS** (`isDesktopOnly: false`, pending iOS verification) with zero runtime dependencies, zero model downloads, and zero sync bloat.
-- Respects the MIT licence cleanly (no GPL `espeak-ng` entanglement).
-- Avoids iOS WKWebView OOM crashes.
+### Recommended architecture (updated after macOS test; pending iOS report)
+- **Phase 1 alpha:** **System voices (Engine A) behind a clean `SpeechEngine` interface**, with Apple **Premium / Enhanced** voices surfaced first in the picker, word-level highlighting enabled (backed by verified `onboundary(word)` on macOS, with automatic fallback to sentence-only if a platform/voice doesn't emit word boundaries), and strict session-ID handling for `cancel()` → `interrupted` callbacks.
+- **Engine B (optional Kokoro-82M ONNX on desktop):** **Now looks genuinely viable on macOS Desktop** because Obsidian Desktop confirmed **`WebGPU: available`** (`requestAdapter()` succeeded) and `SharedArrayBuffer: true`. Given your feedback that Apple Premium voices are the quality floor, Kokoro-82M (`q8`/`q8f16`, Apache-2.0) is a strong candidate for an optional desktop-only Engine B (downloaded once on explicit user action with SHA-256 verification), while still **not viable on iOS** due to WKWebView memory ceilings.
+- **Decision needed after iOS test:** Whether Phase 1 ships Engine A only first (fast, clean cross-platform alpha) and adds optional desktop Kokoro-82M as Phase 1.5 / Phase 2, or includes Engine B in Phase 1.
 
 ### Key risks
 1. **Apple Enhanced/Premium voices hidden from Web Speech:** If macOS or iOS hides downloaded Enhanced voices, default compact voices may sound robotic. Mitigation: document Accessibility voice setup honestly in Settings (noting OS/WebView limits) and keep the engine interface ready for optional desktop Kokoro-82M later.
