@@ -55,13 +55,19 @@ export interface CiceroSettingsHost {
   applyRateChange(rate: number): void;
   applyVoiceChange(voiceId: string): void;
   refreshVoices(): VoiceInfo[];
+  previewVoice(sampleText: string): void;
+  stopPreview(): void;
 }
+
+const DEFAULT_SAMPLE_TEXT =
+  'When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. People look, but no one ever finds it.';
 
 const VOICE_HINT =
   'For higher-quality voices on macOS, open System Settings → Accessibility → Spoken Content → System Voice → Manage Voices and download a Premium or Enhanced voice, then click refresh voices. Some installed voices may not be exposed by the system.';
 
 export class CiceroSettingTab extends PluginSettingTab {
   private readonly host: CiceroSettingsHost;
+  private sampleText = DEFAULT_SAMPLE_TEXT;
 
   constructor(app: App, plugin: CiceroSettingsHost & Plugin) {
     super(app, plugin);
@@ -70,6 +76,11 @@ export class CiceroSettingTab extends PluginSettingTab {
 
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
+      {
+        name: 'Test voice',
+        desc: 'Preview the selected voice with a short passage.',
+        render: setting => this.configureTestVoiceSetting(setting),
+      },
       {
         name: 'Voice',
         desc: `Choose an on-device voice. Premium and Enhanced voices are listed first. ${VOICE_HINT}`,
@@ -120,6 +131,12 @@ export class CiceroSettingTab extends PluginSettingTab {
   private renderLegacy(): void {
     const { containerEl } = this;
     containerEl.empty();
+
+    this.configureTestVoiceSetting(
+      new Setting(containerEl)
+        .setName('Test voice')
+        .setDesc('Preview the selected voice with a short passage.'),
+    );
 
     this.configureVoiceSetting(
       new Setting(containerEl)
@@ -178,6 +195,32 @@ export class CiceroSettingTab extends PluginSettingTab {
         .setDesc('Speak heading text without hash markers.'),
       'readHeadings',
     );
+  }
+
+  private configureTestVoiceSetting(setting: Setting): void {
+    setting.addButton(btn => {
+      btn
+        .setButtonText('Play')
+        .setCta()
+        .onClick(() => {
+          this.host.previewVoice(this.sampleText.trim() || DEFAULT_SAMPLE_TEXT);
+        });
+    });
+
+    setting.addButton(btn => {
+      btn.setButtonText('Stop').onClick(() => {
+        this.host.stopPreview();
+      });
+    });
+
+    const input = setting.descEl.createEl('textarea', {
+      cls: 'cicero-test-input',
+      attr: { rows: '3', 'aria-label': 'Sample text for voice preview' },
+    });
+    input.value = this.sampleText;
+    input.addEventListener('input', () => {
+      this.sampleText = input.value;
+    });
   }
 
   private configureVoiceSetting(setting: Setting): void {

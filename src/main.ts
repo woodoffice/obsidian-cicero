@@ -5,7 +5,7 @@ import {
   clearHighlightFromEditor,
   createCiceroHighlightExtension,
 } from './editor/highlight-extension';
-import { SpeechEngine, VoiceInfo } from './engine/types';
+import { SpeechEngine, VoiceInfo, resolveVoice } from './engine/types';
 import { WebSpeechEngine } from './engine/web-speech-engine';
 import { PlaybackController, PlaybackSnapshot, SessionOrigin } from './playback/controller';
 import {
@@ -51,31 +51,18 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
     this.playerBar = new PlayerBar({
       onTogglePlayPause: () => this.controller.togglePlayPause(),
-      onPrevious: () => {
-        this.userScrolledAway = false;
-        this.controller.previous();
-      },
-      onNext: () => {
-        this.userScrolledAway = false;
-        this.controller.next();
-      },
       onStop: () => this.stopPlayback(),
       onRateChange: rate => {
         this.settings.speed = rate;
         this.applyRateChange(rate);
         void this.saveSettings();
       },
-      onVoiceChange: voiceId => {
-        this.applyVoiceChange(voiceId);
-        void this.saveSettings();
-      },
       onRestartAfterEdit: () => this.restartActiveNote(),
       onDismissEditNotice: () => this.controller.dismissEditNotice(),
     });
-    this.playerBar.setVoices(this.engine.getVoices());
 
-    this.unsubscribeVoices = this.engine.onVoicesChanged(voices => {
-      this.playerBar.setVoices(voices);
+    this.unsubscribeVoices = this.engine.onVoicesChanged(() => {
+      // Voices updated asynchronously; next playback resolves automatically.
     });
 
     this.unsubscribeController = this.controller.subscribe(snapshot => {
@@ -241,9 +228,32 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   }
 
   refreshVoices(): VoiceInfo[] {
-    const voices = this.engine.refreshVoices();
-    this.playerBar.setVoices(voices);
-    return voices;
+    return this.engine.refreshVoices();
+  }
+
+  previewVoice(sampleText: string): void {
+    this.controller.stop();
+    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings));
+    this.engine.speak(
+      {
+        text: sampleText,
+        voiceId: voice?.id ?? null,
+        lang: voice?.lang,
+        rate: this.settings.speed,
+      },
+      {
+        onStart: () => undefined,
+        onBoundary: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onEnd: () => undefined,
+        onError: () => undefined,
+      },
+    );
+  }
+
+  stopPreview(): void {
+    this.engine.stop();
   }
 
   private readSelection(view: MarkdownView): void {
@@ -354,7 +364,6 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     }
 
     this.playerBar.mount(view.contentEl);
-    this.playerBar.setVoices(this.engine.getVoices());
   }
 
   private clearEditorState(): void {

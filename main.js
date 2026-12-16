@@ -1066,15 +1066,22 @@ function toExtractionOptions(settings, baseOffset = 0) {
     baseOffset
   };
 }
+var DEFAULT_SAMPLE_TEXT = "When the sunlight strikes raindrops in the air, they act as a prism and form a rainbow. People look, but no one ever finds it.";
 var VOICE_HINT = "For higher-quality voices on macOS, open System Settings \u2192 Accessibility \u2192 Spoken Content \u2192 System Voice \u2192 Manage Voices and download a Premium or Enhanced voice, then click refresh voices. Some installed voices may not be exposed by the system.";
 var CiceroSettingTab = class extends import_obsidian.PluginSettingTab {
   host;
+  sampleText = DEFAULT_SAMPLE_TEXT;
   constructor(app, plugin) {
     super(app, plugin);
     this.host = plugin;
   }
   getSettingDefinitions() {
     return [
+      {
+        name: "Test voice",
+        desc: "Preview the selected voice with a short passage.",
+        render: (setting) => this.configureTestVoiceSetting(setting)
+      },
       {
         name: "Voice",
         desc: `Choose an on-device voice. Premium and Enhanced voices are listed first. ${VOICE_HINT}`,
@@ -1123,6 +1130,9 @@ var CiceroSettingTab = class extends import_obsidian.PluginSettingTab {
   renderLegacy() {
     const { containerEl } = this;
     containerEl.empty();
+    this.configureTestVoiceSetting(
+      new import_obsidian.Setting(containerEl).setName("Test voice").setDesc("Preview the selected voice with a short passage.")
+    );
     this.configureVoiceSetting(
       new import_obsidian.Setting(containerEl).setName("Voice").setDesc("Choose an on-device voice. Premium and Enhanced voices are listed first.")
     );
@@ -1156,6 +1166,26 @@ var CiceroSettingTab = class extends import_obsidian.PluginSettingTab {
       new import_obsidian.Setting(containerEl).setName("Read headings").setDesc("Speak heading text without hash markers."),
       "readHeadings"
     );
+  }
+  configureTestVoiceSetting(setting) {
+    setting.addButton((btn) => {
+      btn.setButtonText("Play").setCta().onClick(() => {
+        this.host.previewVoice(this.sampleText.trim() || DEFAULT_SAMPLE_TEXT);
+      });
+    });
+    setting.addButton((btn) => {
+      btn.setButtonText("Stop").onClick(() => {
+        this.host.stopPreview();
+      });
+    });
+    const input = setting.descEl.createEl("textarea", {
+      cls: "cicero-test-input",
+      attr: { rows: "3", "aria-label": "Sample text for voice preview" }
+    });
+    input.value = this.sampleText;
+    input.addEventListener("input", () => {
+      this.sampleText = input.value;
+    });
   }
   configureVoiceSetting(setting) {
     let dropdownEl = null;
@@ -1337,19 +1367,17 @@ function segmentSpeech(extracted, options = {}) {
 
 // src/ui/player-bar.ts
 var import_obsidian2 = require("obsidian");
-var SPEED_OPTIONS = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 var PlayerBar = class {
   callbacks;
   containerEl = null;
   hostEl = null;
-  prevBtn = null;
   playPauseBtn = null;
-  nextBtn = null;
-  progressEl = null;
-  speedSelect = null;
-  voiceSelect = null;
-  editBannerEl = null;
-  voices = [];
+  speedBtn = null;
+  speedPopoverEl = null;
+  speedSliderEl = null;
+  editRowEl = null;
+  controlsRowEl = null;
+  speedPopoverOpen = false;
   constructor(callbacks) {
     this.callbacks = callbacks;
   }
@@ -1357,88 +1385,86 @@ var PlayerBar = class {
     if (this.hostEl === hostEl && this.containerEl) return;
     this.unmount();
     this.hostEl = hostEl;
-    const bar = hostEl.createDiv({ cls: "cicero-player" });
-    bar.setAttribute("role", "region");
-    bar.setAttribute("aria-label", "Cicero audio player");
-    this.containerEl = bar;
-    this.editBannerEl = bar.createDiv({ cls: "cicero-player-edit-banner cicero-hidden" });
-    this.editBannerEl.createSpan({ text: "Note changed while reading." });
-    const restartBtn = this.editBannerEl.createEl("button", {
-      cls: "cicero-player-text-btn mod-cta",
+    const dock = hostEl.createDiv({ cls: "cicero-dock cicero-hidden" });
+    dock.setAttribute("role", "region");
+    dock.setAttribute("aria-label", "Cicero player");
+    this.containerEl = dock;
+    const pill = dock.createDiv({ cls: "cicero-pill" });
+    this.speedPopoverEl = pill.createDiv({ cls: "cicero-speed-popover cicero-hidden" });
+    this.speedSliderEl = this.speedPopoverEl.createEl("input", {
+      cls: "cicero-speed-slider",
+      attr: {
+        type: "range",
+        min: "0.5",
+        max: "2.0",
+        step: "0.05",
+        "aria-label": "Reading speed"
+      }
+    });
+    this.speedSliderEl.addEventListener("input", () => {
+      const value = Number.parseFloat(this.speedSliderEl?.value ?? "1");
+      if (Number.isFinite(value) && this.speedBtn) {
+        this.speedBtn.setText(formatSpeed(value));
+      }
+    });
+    this.speedSliderEl.addEventListener("change", () => {
+      const value = Number.parseFloat(this.speedSliderEl?.value ?? "1");
+      if (Number.isFinite(value)) {
+        this.callbacks.onRateChange(value);
+      }
+    });
+    this.controlsRowEl = pill.createDiv({ cls: "cicero-pill-row" });
+    this.playPauseBtn = this.controlsRowEl.createEl("button", {
+      cls: "cicero-pill-btn clickable-icon",
+      attr: { "aria-label": "Play or pause", title: "Play or pause" }
+    });
+    (0, import_obsidian2.setIcon)(this.playPauseBtn, "play");
+    this.playPauseBtn.addEventListener("click", () => this.callbacks.onTogglePlayPause());
+    this.speedBtn = this.controlsRowEl.createEl("button", {
+      cls: "cicero-pill-speed",
+      text: "1.0\xD7",
+      attr: { "aria-label": "Reading speed", title: "Adjust reading speed" }
+    });
+    this.speedBtn.addEventListener("click", () => {
+      this.speedPopoverOpen = !this.speedPopoverOpen;
+      this.speedPopoverEl?.toggleClass("cicero-hidden", !this.speedPopoverOpen);
+    });
+    const closeBtn = this.controlsRowEl.createEl("button", {
+      cls: "cicero-pill-btn cicero-pill-close clickable-icon",
+      attr: { "aria-label": "Stop reading", title: "Stop reading" }
+    });
+    (0, import_obsidian2.setIcon)(closeBtn, "x");
+    closeBtn.addEventListener("click", () => this.callbacks.onStop());
+    this.editRowEl = pill.createDiv({ cls: "cicero-pill-row cicero-hidden" });
+    this.editRowEl.createSpan({ cls: "cicero-pill-note", text: "Note edited" });
+    const restartBtn = this.editRowEl.createEl("button", {
+      cls: "cicero-pill-action",
       text: "Restart"
     });
     restartBtn.addEventListener("click", () => this.callbacks.onRestartAfterEdit());
-    const dismissBtn = this.editBannerEl.createEl("button", {
-      cls: "cicero-player-text-btn",
-      text: "Dismiss"
+    const dismissBtn = this.editRowEl.createEl("button", {
+      cls: "cicero-pill-btn cicero-pill-close clickable-icon",
+      attr: { "aria-label": "Dismiss", title: "Dismiss" }
     });
+    (0, import_obsidian2.setIcon)(dismissBtn, "x");
     dismissBtn.addEventListener("click", () => this.callbacks.onDismissEditNotice());
-    const mainRow = bar.createDiv({ cls: "cicero-player-row" });
-    const transport = mainRow.createDiv({ cls: "cicero-player-transport" });
-    this.prevBtn = this.createIconButton(
-      transport,
-      "skip-back",
-      "Previous sentence",
-      () => this.callbacks.onPrevious()
-    );
-    this.playPauseBtn = this.createIconButton(
-      transport,
-      "play",
-      "Play or pause",
-      () => this.callbacks.onTogglePlayPause()
-    );
-    this.playPauseBtn.addClass("cicero-player-primary");
-    this.nextBtn = this.createIconButton(
-      transport,
-      "skip-forward",
-      "Next sentence",
-      () => this.callbacks.onNext()
-    );
-    this.createIconButton(
-      transport,
-      "square",
-      "Stop reading",
-      () => this.callbacks.onStop()
-    );
-    this.progressEl = mainRow.createDiv({ cls: "cicero-player-progress" });
-    this.progressEl.setAttribute("aria-live", "polite");
-    const controls = mainRow.createDiv({ cls: "cicero-player-controls" });
-    this.speedSelect = controls.createEl("select", {
-      cls: "cicero-player-select cicero-player-speed",
-      attr: { "aria-label": "Reading speed" }
-    });
-    for (const rate of SPEED_OPTIONS) {
-      this.speedSelect.createEl("option", {
-        value: String(rate),
-        text: `${rate}\xD7`
-      });
-    }
-    this.speedSelect.addEventListener("change", () => {
-      const parsed = Number.parseFloat(this.speedSelect?.value ?? "1");
-      if (Number.isFinite(parsed)) {
-        this.callbacks.onRateChange(parsed);
-      }
-    });
-    this.voiceSelect = controls.createEl("select", {
-      cls: "cicero-player-select cicero-player-voice",
-      attr: { "aria-label": "Voice" }
-    });
-    this.voiceSelect.addEventListener("change", () => {
-      this.callbacks.onVoiceChange(this.voiceSelect?.value ?? "");
-    });
-    this.renderVoices();
-  }
-  setVoices(voices) {
-    this.voices = voices;
-    this.renderVoices();
   }
   update(snapshot) {
     if (!this.containerEl) return;
     const visible = snapshot.state !== "idle" || snapshot.editedMidRead;
     this.containerEl.toggleClass("cicero-hidden", !visible);
-    if (!visible) return;
-    if (this.editBannerEl) {
-      this.editBannerEl.toggleClass("cicero-hidden", !snapshot.editedMidRead);
+    if (!visible) {
+      this.speedPopoverOpen = false;
+      this.speedPopoverEl?.addClass("cicero-hidden");
+      return;
+    }
+    const showEdit = snapshot.editedMidRead;
+    this.editRowEl?.toggleClass("cicero-hidden", !showEdit);
+    this.controlsRowEl?.toggleClass("cicero-hidden", showEdit);
+    if (showEdit) {
+      this.speedPopoverOpen = false;
+      this.speedPopoverEl?.addClass("cicero-hidden");
+      return;
     }
     const isPlaying = snapshot.state === "playing" || snapshot.state === "starting";
     if (this.playPauseBtn) {
@@ -1447,99 +1473,29 @@ var PlayerBar = class {
       this.playPauseBtn.setAttribute("aria-label", isPlaying ? "Pause" : "Play");
       this.playPauseBtn.setAttribute("title", isPlaying ? "Pause" : "Play");
     }
-    if (this.prevBtn) {
-      this.prevBtn.disabled = snapshot.totalSegments === 0 || snapshot.currentIndex <= 0;
+    if (this.speedBtn) {
+      this.speedBtn.setText(formatSpeed(snapshot.rate));
     }
-    if (this.nextBtn) {
-      this.nextBtn.disabled = snapshot.totalSegments === 0 || snapshot.currentIndex + 1 >= snapshot.totalSegments;
-    }
-    if (this.progressEl) {
-      if (snapshot.state === "error") {
-        this.progressEl.setText(snapshot.errorMessage ?? "Unable to read aloud.");
-      } else if (snapshot.editedMidRead) {
-        this.progressEl.setText("Stopped");
-      } else if (snapshot.state === "completed") {
-        this.progressEl.setText(`Finished (${snapshot.totalSegments} sentences)`);
-      } else if (snapshot.totalSegments > 0) {
-        const prefix = snapshot.state === "paused" ? "Paused \xB7 " : "";
-        this.progressEl.setText(
-          `${prefix}Sentence ${snapshot.currentIndex + 1} of ${snapshot.totalSegments}`
-        );
-      } else {
-        this.progressEl.setText("");
-      }
-    }
-    if (this.speedSelect) {
-      const closest = findClosestSpeed(snapshot.rate);
-      if (this.speedSelect.value !== String(closest)) {
-        this.speedSelect.value = String(closest);
-      }
-    }
-    if (this.voiceSelect && snapshot.activeVoice) {
-      if (this.voiceSelect.value !== snapshot.activeVoice.id) {
-        this.voiceSelect.value = snapshot.activeVoice.id;
-      }
+    if (this.speedSliderEl && document.activeElement !== this.speedSliderEl) {
+      this.speedSliderEl.value = String(snapshot.rate);
     }
   }
   unmount() {
     this.containerEl?.remove();
     this.containerEl = null;
     this.hostEl = null;
-    this.prevBtn = null;
     this.playPauseBtn = null;
-    this.nextBtn = null;
-    this.progressEl = null;
-    this.speedSelect = null;
-    this.voiceSelect = null;
-    this.editBannerEl = null;
-  }
-  renderVoices() {
-    if (!this.voiceSelect) return;
-    const prevValue = this.voiceSelect.value;
-    this.voiceSelect.empty();
-    if (this.voices.length === 0) {
-      this.voiceSelect.createEl("option", { value: "", text: "System default" });
-      return;
-    }
-    const premium = this.voices.filter((v) => v.quality === "premium" || v.quality === "enhanced");
-    const standard = this.voices.filter((v) => v.quality === "standard");
-    if (premium.length > 0) {
-      const group = this.voiceSelect.createEl("optgroup", { attr: { label: "Premium and Enhanced" } });
-      for (const v of premium) {
-        group.createEl("option", { value: v.id, text: `${v.name} (${v.lang})` });
-      }
-    }
-    if (standard.length > 0) {
-      const group = this.voiceSelect.createEl("optgroup", { attr: { label: "Standard voices" } });
-      for (const v of standard) {
-        group.createEl("option", { value: v.id, text: `${v.name} (${v.lang})` });
-      }
-    }
-    if (prevValue) {
-      this.voiceSelect.value = prevValue;
-    }
-  }
-  createIconButton(parent, icon, label, onClick) {
-    const btn = parent.createEl("button", {
-      cls: "cicero-player-btn clickable-icon",
-      attr: { "aria-label": label, title: label }
-    });
-    (0, import_obsidian2.setIcon)(btn, icon);
-    btn.addEventListener("click", onClick);
-    return btn;
+    this.speedBtn = null;
+    this.speedPopoverEl = null;
+    this.speedSliderEl = null;
+    this.editRowEl = null;
+    this.controlsRowEl = null;
+    this.speedPopoverOpen = false;
   }
 };
-function findClosestSpeed(rate) {
-  let best = SPEED_OPTIONS[0];
-  let bestDiff = Math.abs(rate - best);
-  for (const opt of SPEED_OPTIONS) {
-    const diff = Math.abs(rate - opt);
-    if (diff < bestDiff) {
-      best = opt;
-      bestDiff = diff;
-    }
-  }
-  return best;
+function formatSpeed(rate) {
+  const rounded = Math.round(rate * 100) / 100;
+  return `${rounded.toFixed(rounded % 1 === 0 ? 1 : 2).replace(/0$/, "")}\xD7`;
 }
 
 // src/main.ts
@@ -1564,30 +1520,16 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.controller = new PlaybackController(this.engine);
     this.playerBar = new PlayerBar({
       onTogglePlayPause: () => this.controller.togglePlayPause(),
-      onPrevious: () => {
-        this.userScrolledAway = false;
-        this.controller.previous();
-      },
-      onNext: () => {
-        this.userScrolledAway = false;
-        this.controller.next();
-      },
       onStop: () => this.stopPlayback(),
       onRateChange: (rate) => {
         this.settings.speed = rate;
         this.applyRateChange(rate);
         void this.saveSettings();
       },
-      onVoiceChange: (voiceId) => {
-        this.applyVoiceChange(voiceId);
-        void this.saveSettings();
-      },
       onRestartAfterEdit: () => this.restartActiveNote(),
       onDismissEditNotice: () => this.controller.dismissEditNotice()
     });
-    this.playerBar.setVoices(this.engine.getVoices());
-    this.unsubscribeVoices = this.engine.onVoicesChanged((voices) => {
-      this.playerBar.setVoices(voices);
+    this.unsubscribeVoices = this.engine.onVoicesChanged(() => {
     });
     this.unsubscribeController = this.controller.subscribe((snapshot) => {
       this.handleSnapshot(snapshot);
@@ -1727,9 +1669,30 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.controller.setVoice(toVoicePreference(this.settings));
   }
   refreshVoices() {
-    const voices = this.engine.refreshVoices();
-    this.playerBar.setVoices(voices);
-    return voices;
+    return this.engine.refreshVoices();
+  }
+  previewVoice(sampleText) {
+    this.controller.stop();
+    const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings));
+    this.engine.speak(
+      {
+        text: sampleText,
+        voiceId: voice?.id ?? null,
+        lang: voice?.lang,
+        rate: this.settings.speed
+      },
+      {
+        onStart: () => void 0,
+        onBoundary: () => void 0,
+        onPause: () => void 0,
+        onResume: () => void 0,
+        onEnd: () => void 0,
+        onError: () => void 0
+      }
+    );
+  }
+  stopPreview() {
+    this.engine.stop();
   }
   readSelection(view) {
     const editor = view.editor;
@@ -1817,7 +1780,6 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       this.activeScrollEl.addEventListener("touchstart", this.onManualScroll, { passive: true });
     }
     this.playerBar.mount(view.contentEl);
-    this.playerBar.setVoices(this.engine.getVoices());
   }
   clearEditorState() {
     if (this.activeEditorView) {
