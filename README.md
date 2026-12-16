@@ -2,13 +2,11 @@
 
 Let the words speak.
 
-Cicero reads your Obsidian notes aloud using the voices already on your device. Listen to a passage, follow the words as they are spoken, or simply close your eyes.
+Cicero reads your Obsidian notes aloud using the voices already on your device.
 
-![Cicero reads a note aloud and highlights the words as they are spoken.](images/cicero.png)
+Made for listening to longer notes, learning another language and hearing how your own writing sounds.
 
-There is a difference between reading something and hearing it. The rhythm of a sentence, an unfamiliar word, an idea that didn't quite make sense the first time around.
-
-I built Cicero to listen to my notes in Atlas, my personal study of art, design and history, and to hear my own writing before sharing it with others.
+No accounts, API keys or subscriptions.
 
 By WOOD OFFICE.
 
