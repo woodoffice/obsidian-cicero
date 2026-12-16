@@ -1,0 +1,10 @@
+{
+  "id": "cicero",
+  "name": "Cicero",
+  "version": "0.0.1",
+  "minAppVersion": "1.5.0",
+  "description": "Give your notes a voice. Read selected text or a note aloud with on-device voices.",
+  "author": "WOOD OFFICE",
+  "authorUrl": "https://woodoffice.co",
+  "isDesktopOnly": false
+}
