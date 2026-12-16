@@ -1,19 +1,13 @@
 # Now
 
 ## State
-- **Phase:** Phase 1 alpha (`0.1.0`, macOS desktop-first; `isDesktopOnly: true`)
+- **Phase:** Phase 1 alpha (`0.1.0`, Engine A only — Web Speech, zero runtime deps, MIT-clean)
+- **Platforms:** macOS verified; `isDesktopOnly: false` for iPhone/iPadOS testing (Windows/Android untested, not claimed).
 - **Completed:**
-  - Phase 0 macOS desktop verification (`FEASIBILITY.md`).
-  - Phase 1 alpha implementation:
-    - `SpeechEngine` interface + `WebSpeechEngine` (`src/engine/`).
-    - Session-ID `PlaybackController` state machine (`src/playback/controller.ts`).
-    - Syntax-aware Markdown extractor with exact source-position map (`src/text/markdown-extractor.ts`).
-    - `Intl.Segmenter` sentence splitter with fallback & length bounds (`src/text/segmenter.ts`).
-    - CodeMirror 6 sentence + word highlight decorations with auto-follow & reduced-motion support (`src/editor/highlight-extension.ts`).
-    - Compact bottom player bar with transport, speed, voice, progress (`Sentence N of M`), and mid-read edit banner (`src/ui/player-bar.ts`).
-    - Commands, editor context menu, ribbon entry, and minimal Settings tab (`src/main.ts`, `src/settings.ts`).
-    - Vitest unit suite (`test/*.test.ts`) and `TESTING.md` real-device checklist.
+  - Engine B (bundled ONNX/WASM) formally dropped for v1 in `FEASIBILITY.md` (18–28 MB WASM, no-remote-code policy, `espeak-ng` GPL-3.0). `SpeechEngine` interface preserved for a possible v1.1 localhost-only engine (off by default).
+  - Phase 1 alpha complete: quiet Play/Pause + Speed pill, Test voice in Settings, CodeMirror 6 highlights + auto-follow, syntax-aware Markdown extractor + `Intl.Segmenter` sentence splitter, 19/19 Vitest unit tests passing, `npm run verify` clean.
+  - Updated `README.md` with per-platform "Tested on" table and `TESTING.md` with Mac + iPhone checklist.
   - Installed into `.review/Cicero Test/` and `/Users/wyld/Documents/Atlas/.obsidian/plugins/cicero/`.
 
 ## Next action
-- Run through `TESTING.md` in Atlas on macOS, polish any rough edges from real use, then revisit iPhone/iOS support after the Mac release.
+- Test `0.1.0` on Mac and iPhone in Atlas using `TESTING.md`, record iPhone results in `FEASIBILITY.md`, and confirm `isDesktopOnly` before cutting a release.

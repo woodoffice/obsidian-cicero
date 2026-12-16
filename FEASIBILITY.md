@@ -75,13 +75,21 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 | **Real-time factor & latency (iPhone)** | *Unverified in Obsidian* (expected poor or OOM without WebGPU + `SharedArrayBuffer`) | *Unverified in Obsidian* (high OOM / single-thread risk in WKWebView) |
 | **Licence fit for MIT plugin** | **Good** (Apache-2.0 weights + MIT runtime, provided phonemizer avoids GPL) | **Risky / Poor** (eSpeak-ng dependency is GPL-3.0, incompatible with bundling into an MIT plugin) |
 
-### Key Obsidian WebView constraints for Engine B
-1. **No cross-origin isolation (`SharedArrayBuffer`):** Multi-threaded `onnxruntime-web` WASM requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. Obsidian’s Electron and iOS WKWebView shells do not generally expose `crossOriginIsolated === true`. Without `SharedArrayBuffer`, WASM falls back to **single-threaded execution**, which severely degrades real-time factor. (The Phase 0 diagnostic modal probes `SharedArrayBuffer`, `crossOriginIsolated`, and `navigator.gpu` on both devices so we have tested facts.)
-2. **iOS WKWebView memory ceiling:** iOS aggressively terminates WKWebView content processes that climb toward ~1 GB total RAM (Obsidian’s own UI + vault + CodeMirror + plugins already use a substantial share). Loading an ~86–93 MB quantized ONNX model plus WASM linear memory (~300–600 MB spike) risks crashing Obsidian on iPhone, especially alongside known WebKit WASM memory retention issues.
-3. **Storage & sync hazard:** Caching ~90 MB of weights inside `.obsidian/plugins/cicero/` will be synced across devices if the user syncs plugin folders via Obsidian Sync or iCloud unless carefully excluded or stored outside synced paths.
+### Key Obsidian WebView & distribution constraints for Engine B
+1. **Obsidian 3-file release & no-remote-code policy (blocker for bundled ONNX):** Obsidian community plugins only distribute `main.js`, `manifest.json`, and `styles.css`. `onnxruntime-web` (WebGPU) requires `ort-wasm-simd-threaded.jsep.wasm`, which is **18–28 MB uncompressed** (v1.19–v1.31). Downloading that `.wasm` binary at runtime violates Obsidian's **no remote code** policy; base64-inlining it into `main.js` produces a ~35 MB plugin bundle, violating *"no big runtime deps"* and risking community review rejection.
+2. **Phonemizer licence:** `kokoro-js` depends on `phonemizer` (which wraps `espeak-ng` WASM under **GPL-3.0**) plus `@huggingface/transformers`, which conflicts with a clean MIT-licensed plugin unless replaced with a custom MIT English G2P phonemizer.
+3. **No cross-origin isolation (`SharedArrayBuffer`):** Multi-threaded `onnxruntime-web` WASM requires `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. While macOS Desktop confirmed `WebGPU: available`, iOS WKWebView lacks cross-origin isolation and falls back to slow single-threaded WASM.
+4. **iOS WKWebView memory ceiling:** iOS aggressively terminates WKWebView content processes that climb toward ~1 GB total RAM. Loading an ~86–93 MB quantized ONNX model plus WASM linear memory (~300–600 MB spike) risks crashing Obsidian on iPhone.
+5. **Storage & sync hazard:** Caching ~90 MB of weights inside `.obsidian/plugins/cicero/` will be synced across devices if the user syncs plugin folders via Obsidian Sync or iCloud unless stored outside synced paths.
 
-### iOS viability verdict for Engine B
-**Not viable on iOS/iPadOS** as a reliable built-in engine today due to WKWebView memory limits, single-threaded WASM fallback (no `SharedArrayBuffer`), and WebKit WASM memory pressure. On **macOS desktop**, Kokoro-82M (`q8` / `q8f16`, Apache-2.0) is **potentially viable as an optional desktop-only engine** if the Phase 0 probe confirms WebGPU is available in Obsidian’s Electron shell (and if we solve non-GPL phonemization and avoid syncing large weight files).
+### Engine B verdict (final for v1)
+**Dropped for v1.** Bundling `onnxruntime-web` + Kokoro-82M or Piper is not viable for an MIT-licensed Obsidian Community Plugin because:
+1. **WASM size:** `ort-wasm-simd-threaded.jsep.wasm` is **18–28 MB uncompressed** (~35 MB inlined into `main.js`), breaking our small-bundle / zero-runtime-dep constraint.
+2. **No-remote-code policy:** Downloading `.wasm` execution binaries at runtime from a CDN or GitHub violates Obsidian’s developer policies and our own hard rules.
+3. **Licence conflict:** `kokoro-js`’s `phonemizer` and Piper’s `espeak-ng` carry **GPL-3.0** dependencies incompatible with a clean MIT plugin bundle.
+4. **iOS memory ceiling:** WKWebView memory limits make 86–93 MB ONNX models + WASM linear memory unstable on iPhone.
+
+**Possible v1.1 add-on (out of scope for v1):** Because Cicero keeps the `SpeechEngine` interface clean, an optional **localhost-only** engine (`127.0.0.1` / `localhost`, off by default) can be added in v1.1 for users who run a local speech server on their own machine—without adding runtime dependencies or bloating `main.js`.
 
 ---
 
@@ -95,10 +103,10 @@ Evaluated candidates: **Kokoro-82M (quantized ONNX)** and **Piper (ONNX)** runni
 
 ## 5. Provisional recommendation & risks
 
-### Recommended architecture (updated after macOS test; pending iOS report)
-- **Phase 1 alpha:** **System voices (Engine A) behind a clean `SpeechEngine` interface**, with Apple **Premium / Enhanced** voices surfaced first in the picker, word-level highlighting enabled (backed by verified `onboundary(word)` on macOS, with automatic fallback to sentence-only if a platform/voice doesn't emit word boundaries), and strict session-ID handling for `cancel()` → `interrupted` callbacks.
-- **Engine B (optional Kokoro-82M ONNX on desktop):** **Now looks genuinely viable on macOS Desktop** because Obsidian Desktop confirmed **`WebGPU: available`** (`requestAdapter()` succeeded) and `SharedArrayBuffer: true`. Given your feedback that Apple Premium voices are the quality floor, Kokoro-82M (`q8`/`q8f16`, Apache-2.0) is a strong candidate for an optional desktop-only Engine B (downloaded once on explicit user action with SHA-256 verification), while still **not viable on iOS** due to WKWebView memory ceilings.
-- **Decision needed after iOS test:** Whether Phase 1 ships Engine A only first (fast, clean cross-platform alpha) and adds optional desktop Kokoro-82M as Phase 1.5 / Phase 2, or includes Engine B in Phase 1.
+### Final v1 architecture
+- **Engine A only (system voices via Web Speech)** behind the `SpeechEngine` interface, with zero runtime dependencies, a tiny `main.js` (~20 KB), and MIT-clean code.
+- **Platforms:** macOS (verified) and iOS/iPadOS (`isDesktopOnly: false` for iPhone testing; flip to `true` only if iOS testing fails). Windows and Android are untested and not claimed.
+- **Future v1.1 hook:** Keep `SpeechEngine` clean so an optional localhost-only engine (off by default) can be added later without changing the player, queue, or highlights.
 
 ### Key risks
 1. **Apple Enhanced/Premium voices hidden from Web Speech:** If macOS or iOS hides downloaded Enhanced voices, default compact voices may sound robotic. Mitigation: document Accessibility voice setup honestly in Settings (noting OS/WebView limits) and keep the engine interface ready for optional desktop Kokoro-82M later.
