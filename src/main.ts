@@ -1,8 +1,6 @@
-import { EditorView } from '@codemirror/view';
-import { Editor, MarkdownView, Notice, Plugin } from 'obsidian';
+import { MarkdownView, Notice, Plugin } from 'obsidian';
 import {
-  applyHighlightToEditor,
-  clearHighlightFromEditor,
+  EditorHighlightBridge,
   createCiceroHighlightExtension,
 } from './editor/highlight-extension';
 import { SpeechEngine, VoiceInfo, resolveVoice } from './engine/types';
@@ -20,34 +18,28 @@ import { extractSpeechFromMarkdown } from './text/markdown-extractor';
 import { segmentSpeech } from './text/segmenter';
 import { PlayerBar } from './ui/player-bar';
 
-interface EditorWithCm extends Editor {
-  cm?: EditorView;
-}
-
 export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   settings: CiceroSettings = { ...DEFAULT_SETTINGS };
   engine!: SpeechEngine;
 
   private controller!: PlaybackController;
   private playerBar!: PlayerBar;
+  private highlightBridge!: EditorHighlightBridge;
   private unsubscribeController: (() => void) | null = null;
-  private unsubscribeVoices: (() => void) | null = null;
 
-  private activeEditorView: EditorView | null = null;
-  private activeScrollEl: HTMLElement | null = null;
   private userScrolledAway = false;
   private lastFollowedSegmentIndex = -1;
   private lastSessionOrigin: SessionOrigin = 'note';
-
-  private readonly onManualScroll = (): void => {
-    this.userScrolledAway = true;
-  };
+  private lastSelectionRange: { from: number; to: number } | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
     this.engine = new WebSpeechEngine();
     this.controller = new PlaybackController(this.engine);
+    this.highlightBridge = new EditorHighlightBridge(() => {
+      this.userScrolledAway = true;
+    });
 
     this.playerBar = new PlayerBar({
       onTogglePlayPause: () => this.controller.togglePlayPause(),
@@ -58,18 +50,17 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         void this.saveSettings();
       },
       onRestartAfterEdit: () => this.restartActiveNote(),
-      onDismissEditNotice: () => this.controller.dismissEditNotice(),
-    });
-
-    this.unsubscribeVoices = this.engine.onVoicesChanged(() => {
-      // Voices updated asynchronously; next playback resolves automatically.
+      onDismissEditNotice: () => {
+        this.controller.dismissEditNotice();
+        this.playerBar.unmount();
+      },
     });
 
     this.unsubscribeController = this.controller.subscribe(snapshot => {
       this.handleSnapshot(snapshot);
     });
 
-    this.registerEditorExtension(createCiceroHighlightExtension());
+    this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
 
     this.addRibbonIcon('volume-2', 'Read note with Cicero', () => {
@@ -195,13 +186,26 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         }
       }),
     );
+
+    this.registerEvent(
+      this.app.workspace.on('file-open', file => {
+        this.stopIfNoteChanged(file?.path ?? null);
+      }),
+    );
+
+    this.registerEvent(
+      this.app.workspace.on('active-leaf-change', leaf => {
+        const view = leaf?.view;
+        const filePath = view instanceof MarkdownView ? view.file?.path ?? null : null;
+        this.stopIfNoteChanged(filePath);
+      }),
+    );
   }
 
   onunload(): void {
-    this.clearEditorState();
+    this.highlightBridge?.dispose();
     this.playerBar?.unmount();
     this.unsubscribeController?.();
-    this.unsubscribeVoices?.();
     this.controller?.dispose();
     this.engine?.dispose();
   }
@@ -258,18 +262,27 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
   private readSelection(view: MarkdownView): void {
     const editor = view.editor;
-    const fromPos = editor.getCursor('from');
-    const toPos = editor.getCursor('to');
-    const fromOffset = editor.posToOffset(fromPos);
-    const toOffset = editor.posToOffset(toPos);
+    const fromOffset = editor.posToOffset(editor.getCursor('from'));
+    const toOffset = editor.posToOffset(editor.getCursor('to'));
     if (toOffset <= fromOffset) {
       new Notice('Select some text to read aloud.');
       return;
     }
 
-    const selectedText = editor.getValue().slice(fromOffset, toOffset);
+    this.readRange(view, fromOffset, toOffset);
+  }
+
+  private readRange(view: MarkdownView, rawFrom: number, rawTo: number): void {
+    const fullText = view.editor.getValue();
+    const fromOffset = Math.max(0, Math.min(rawFrom, fullText.length));
+    const toOffset = Math.max(fromOffset, Math.min(rawTo, fullText.length));
+    if (toOffset <= fromOffset) {
+      new Notice('No readable text found in selection.');
+      return;
+    }
+
+    const selectedText = fullText.slice(fromOffset, toOffset);
     const options = toExtractionOptions(this.settings, fromOffset);
-    // Selections never start with document frontmatter unless user selected from byte 0
     if (fromOffset > 0) options.skipFrontmatter = false;
 
     const extracted = extractSpeechFromMarkdown(selectedText, options);
@@ -279,6 +292,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       return;
     }
 
+    this.lastSelectionRange = { from: fromOffset, to: toOffset };
     this.startInView(view, 'selection', extracted, segments, 0);
   }
 
@@ -291,6 +305,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       return;
     }
 
+    this.lastSelectionRange = null;
     this.startInView(view, 'note', extracted, segments, 0);
   }
 
@@ -304,6 +319,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       return;
     }
 
+    this.lastSelectionRange = null;
     const startIndex = segments.findIndex(seg => seg.sourceEnd > cursorOffset);
     this.startInView(view, 'cursor', extracted, segments, startIndex === -1 ? 0 : startIndex);
   }
@@ -312,8 +328,21 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!view) {
       this.controller.dismissEditNotice();
+      this.playerBar.unmount();
       return;
     }
+
+    if (this.lastSessionOrigin === 'selection') {
+      if (view.editor.somethingSelected()) {
+        this.readSelection(view);
+      } else if (this.lastSelectionRange) {
+        this.readRange(view, this.lastSelectionRange.from, this.lastSelectionRange.to);
+      } else {
+        this.readNote(view);
+      }
+      return;
+    }
+
     if (this.lastSessionOrigin === 'cursor') {
       this.readFromCursor(view);
     } else {
@@ -333,7 +362,8 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
 
-    this.attachToView(view);
+    this.highlightBridge.setTargetContainer(view.containerEl);
+    this.playerBar.mount(view.contentEl);
 
     this.controller.startSession({
       filePath,
@@ -346,43 +376,24 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     });
   }
 
+  private stopIfNoteChanged(nextFilePath: string | null): void {
+    const snap = this.controller.getSnapshot();
+    if (!snap.filePath) return;
+    if (snap.state === 'idle' && !snap.editedMidRead) return;
+    if (nextFilePath !== snap.filePath) {
+      this.stopPlayback();
+    }
+  }
+
   private stopPlayback(): void {
     this.controller.stop();
-    this.clearEditorState();
-    this.playerBar.unmount();
-  }
-
-  private attachToView(view: MarkdownView): void {
-    this.clearEditorState();
-
-    const cm = (view.editor as EditorWithCm).cm ?? null;
-    this.activeEditorView = cm;
-    if (cm?.scrollDOM) {
-      this.activeScrollEl = cm.scrollDOM;
-      this.activeScrollEl.addEventListener('wheel', this.onManualScroll, { passive: true });
-      this.activeScrollEl.addEventListener('touchstart', this.onManualScroll, { passive: true });
-    }
-
-    this.playerBar.mount(view.contentEl);
-  }
-
-  private clearEditorState(): void {
-    if (this.activeEditorView) {
-      clearHighlightFromEditor(this.activeEditorView);
-      this.activeEditorView = null;
-    }
-    if (this.activeScrollEl) {
-      this.activeScrollEl.removeEventListener('wheel', this.onManualScroll);
-      this.activeScrollEl.removeEventListener('touchstart', this.onManualScroll);
-      this.activeScrollEl = null;
-    }
+    this.highlightBridge.setTargetContainer(null);
     this.lastFollowedSegmentIndex = -1;
+    this.playerBar.unmount();
   }
 
   private handleSnapshot(snapshot: PlaybackSnapshot): void {
     this.playerBar.update(snapshot);
-
-    if (!this.activeEditorView) return;
 
     if (
       snapshot.state === 'idle' ||
@@ -391,7 +402,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       !snapshot.currentSegment ||
       this.settings.highlightStyle === 'off'
     ) {
-      clearHighlightFromEditor(this.activeEditorView);
+      this.highlightBridge.clearAll();
       return;
     }
 
@@ -411,8 +422,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       this.lastFollowedSegmentIndex = snapshot.currentIndex;
     }
 
-    applyHighlightToEditor(
-      this.activeEditorView,
+    this.highlightBridge.applyHighlight(
       { sentence: sentenceRange, word: wordRange },
       shouldFollow ? sentenceRange : null,
     );

@@ -1,5 +1,5 @@
 import { Extension, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
-import { Decoration, DecorationSet, EditorView } from '@codemirror/view';
+import { Decoration, DecorationSet, EditorView, ViewPlugin } from '@codemirror/view';
 import { SourceRange } from '../text/markdown-extractor';
 
 export interface CiceroHighlightState {
@@ -35,7 +35,6 @@ function buildDecorations(docLength: number, highlight: CiceroHighlightState | n
 
   if (marks.length === 0) return Decoration.none;
 
-  // RangeSetBuilder requires ranges sorted by `from` ascending, then `to` ascending.
   marks.sort((a, b) => (a.from !== b.from ? a.from - b.from : a.to - b.to));
 
   const builder = new RangeSetBuilder<Decoration>();
@@ -63,11 +62,90 @@ export const ciceroHighlightField = StateField.define<DecorationSet>({
   provide: field => EditorView.decorations.from(field),
 });
 
-export function createCiceroHighlightExtension(): Extension {
-  return [ciceroHighlightField];
+export class EditorHighlightBridge {
+  private readonly views = new Set<EditorView>();
+  private targetContainer: HTMLElement | null = null;
+  private readonly onManualScroll: () => void;
+
+  constructor(onManualScroll: () => void) {
+    this.onManualScroll = onManualScroll;
+  }
+
+  registerView(view: EditorView): void {
+    this.views.add(view);
+  }
+
+  unregisterView(view: EditorView): void {
+    this.views.delete(view);
+  }
+
+  handleScrollEvent(view: EditorView): void {
+    if (this.isTargetView(view)) {
+      this.onManualScroll();
+    }
+  }
+
+  setTargetContainer(containerEl: HTMLElement | null): void {
+    if (this.targetContainer !== containerEl) {
+      this.clearAll();
+      this.targetContainer = containerEl;
+    }
+  }
+
+  applyHighlight(highlight: CiceroHighlightState | null, followRange: SourceRange | null): void {
+    for (const view of this.views) {
+      if (this.isTargetView(view)) {
+        dispatchHighlight(view, highlight, followRange);
+      } else {
+        dispatchHighlight(view, null, null);
+      }
+    }
+  }
+
+  clearAll(): void {
+    for (const view of this.views) {
+      dispatchHighlight(view, null, null);
+    }
+  }
+
+  dispose(): void {
+    this.clearAll();
+    this.targetContainer = null;
+    this.views.clear();
+  }
+
+  private isTargetView(view: EditorView): boolean {
+    return Boolean(this.targetContainer && this.targetContainer.contains(view.dom));
+  }
 }
 
-export function applyHighlightToEditor(
+export function createCiceroHighlightExtension(bridge: EditorHighlightBridge): Extension {
+  const tracker = ViewPlugin.fromClass(
+    class {
+      private readonly view: EditorView;
+      private readonly onScroll = (): void => {
+        bridge.handleScrollEvent(this.view);
+      };
+
+      constructor(view: EditorView) {
+        this.view = view;
+        bridge.registerView(view);
+        view.scrollDOM.addEventListener('wheel', this.onScroll, { passive: true });
+        view.scrollDOM.addEventListener('touchstart', this.onScroll, { passive: true });
+      }
+
+      destroy(): void {
+        this.view.scrollDOM.removeEventListener('wheel', this.onScroll);
+        this.view.scrollDOM.removeEventListener('touchstart', this.onScroll);
+        bridge.unregisterView(this.view);
+      }
+    },
+  );
+
+  return [ciceroHighlightField, tracker];
+}
+
+function dispatchHighlight(
   view: EditorView,
   highlight: CiceroHighlightState | null,
   followRange: SourceRange | null,
@@ -87,8 +165,4 @@ export function applyHighlightToEditor(
     );
   }
   view.dispatch({ effects });
-}
-
-export function clearHighlightFromEditor(view: EditorView): void {
-  view.dispatch({ effects: [setCiceroHighlight.of(null)] });
 }

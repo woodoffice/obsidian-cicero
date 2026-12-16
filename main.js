@@ -73,10 +73,76 @@ var ciceroHighlightField = import_state.StateField.define({
   },
   provide: (field) => import_view.EditorView.decorations.from(field)
 });
-function createCiceroHighlightExtension() {
-  return [ciceroHighlightField];
+var EditorHighlightBridge = class {
+  views = /* @__PURE__ */ new Set();
+  targetContainer = null;
+  onManualScroll;
+  constructor(onManualScroll) {
+    this.onManualScroll = onManualScroll;
+  }
+  registerView(view) {
+    this.views.add(view);
+  }
+  unregisterView(view) {
+    this.views.delete(view);
+  }
+  handleScrollEvent(view) {
+    if (this.isTargetView(view)) {
+      this.onManualScroll();
+    }
+  }
+  setTargetContainer(containerEl) {
+    if (this.targetContainer !== containerEl) {
+      this.clearAll();
+      this.targetContainer = containerEl;
+    }
+  }
+  applyHighlight(highlight, followRange) {
+    for (const view of this.views) {
+      if (this.isTargetView(view)) {
+        dispatchHighlight(view, highlight, followRange);
+      } else {
+        dispatchHighlight(view, null, null);
+      }
+    }
+  }
+  clearAll() {
+    for (const view of this.views) {
+      dispatchHighlight(view, null, null);
+    }
+  }
+  dispose() {
+    this.clearAll();
+    this.targetContainer = null;
+    this.views.clear();
+  }
+  isTargetView(view) {
+    return Boolean(this.targetContainer && this.targetContainer.contains(view.dom));
+  }
+};
+function createCiceroHighlightExtension(bridge) {
+  const tracker = import_view.ViewPlugin.fromClass(
+    class {
+      view;
+      onScroll = () => {
+        bridge.handleScrollEvent(this.view);
+      };
+      constructor(view) {
+        this.view = view;
+        bridge.registerView(view);
+        view.scrollDOM.addEventListener("wheel", this.onScroll, { passive: true });
+        view.scrollDOM.addEventListener("touchstart", this.onScroll, { passive: true });
+      }
+      destroy() {
+        this.view.scrollDOM.removeEventListener("wheel", this.onScroll);
+        this.view.scrollDOM.removeEventListener("touchstart", this.onScroll);
+        bridge.unregisterView(this.view);
+      }
+    }
+  );
+  return [ciceroHighlightField, tracker];
 }
-function applyHighlightToEditor(view, highlight, followRange) {
+function dispatchHighlight(view, highlight, followRange) {
   const effects = [setCiceroHighlight.of(highlight)];
   if (followRange) {
     const pos = Math.max(0, Math.min(followRange.from, view.state.doc.length));
@@ -89,9 +155,6 @@ function applyHighlightToEditor(view, highlight, followRange) {
     );
   }
   view.dispatch({ effects });
-}
-function clearHighlightFromEditor(view) {
-  view.dispatch({ effects: [setCiceroHighlight.of(null)] });
 }
 
 // src/engine/types.ts
@@ -158,7 +221,7 @@ var WebSpeechEngine = class {
   capabilities = {
     supportsPause: true,
     supportsWordBoundary: true,
-    isLocalOnly: false
+    isLocalOnly: true
   };
   listeners = /* @__PURE__ */ new Set();
   rawVoices = [];
@@ -172,7 +235,7 @@ var WebSpeechEngine = class {
   constructor() {
     const synth = this.getSynth();
     if (synth) {
-      this.rawVoices = synth.getVoices();
+      this.rawVoices = filterLocalVoices(synth.getVoices());
       synth.addEventListener("voiceschanged", this.handleVoicesChanged);
     }
   }
@@ -187,7 +250,7 @@ var WebSpeechEngine = class {
   }
   refreshVoices() {
     const synth = this.getSynth();
-    this.rawVoices = synth ? synth.getVoices() : [];
+    this.rawVoices = synth ? filterLocalVoices(synth.getVoices()) : [];
     return sortVoices(this.rawVoices.map(toVoiceInfo));
   }
   speak(request, callbacks) {
@@ -197,11 +260,12 @@ var WebSpeechEngine = class {
       return;
     }
     synth.cancel();
+    synth.resume();
     const utterance = new SpeechSynthesisUtterance(request.text);
     utterance.rate = clampRate(request.rate);
     if (request.voiceId) {
       if (this.rawVoices.length === 0) {
-        this.rawVoices = synth.getVoices();
+        this.rawVoices = filterLocalVoices(synth.getVoices());
       }
       const match = this.rawVoices.find((v) => v.voiceURI === request.voiceId);
       if (match) {
@@ -251,7 +315,11 @@ var WebSpeechEngine = class {
   }
   stop() {
     this.activeUtterance = null;
-    this.getSynth()?.cancel();
+    const synth = this.getSynth();
+    if (synth) {
+      synth.cancel();
+      synth.resume();
+    }
   }
   onVoicesChanged(listener) {
     this.listeners.add(listener);
@@ -274,6 +342,9 @@ var WebSpeechEngine = class {
     return window.speechSynthesis;
   }
 };
+function filterLocalVoices(voices) {
+  return voices.filter((v) => v.localService);
+}
 function toVoiceInfo(voice) {
   return {
     id: voice.voiceURI,
@@ -1504,20 +1575,19 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   engine;
   controller;
   playerBar;
+  highlightBridge;
   unsubscribeController = null;
-  unsubscribeVoices = null;
-  activeEditorView = null;
-  activeScrollEl = null;
   userScrolledAway = false;
   lastFollowedSegmentIndex = -1;
   lastSessionOrigin = "note";
-  onManualScroll = () => {
-    this.userScrolledAway = true;
-  };
+  lastSelectionRange = null;
   async onload() {
     await this.loadSettings();
     this.engine = new WebSpeechEngine();
     this.controller = new PlaybackController(this.engine);
+    this.highlightBridge = new EditorHighlightBridge(() => {
+      this.userScrolledAway = true;
+    });
     this.playerBar = new PlayerBar({
       onTogglePlayPause: () => this.controller.togglePlayPause(),
       onStop: () => this.stopPlayback(),
@@ -1527,14 +1597,15 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         void this.saveSettings();
       },
       onRestartAfterEdit: () => this.restartActiveNote(),
-      onDismissEditNotice: () => this.controller.dismissEditNotice()
-    });
-    this.unsubscribeVoices = this.engine.onVoicesChanged(() => {
+      onDismissEditNotice: () => {
+        this.controller.dismissEditNotice();
+        this.playerBar.unmount();
+      }
     });
     this.unsubscribeController = this.controller.subscribe((snapshot) => {
       this.handleSnapshot(snapshot);
     });
-    this.registerEditorExtension(createCiceroHighlightExtension());
+    this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
     this.addRibbonIcon("volume-2", "Read note with Cicero", () => {
       const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
@@ -1642,12 +1713,23 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         }
       })
     );
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file) => {
+        this.stopIfNoteChanged(file?.path ?? null);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        const view = leaf?.view;
+        const filePath = view instanceof import_obsidian3.MarkdownView ? view.file?.path ?? null : null;
+        this.stopIfNoteChanged(filePath);
+      })
+    );
   }
   onunload() {
-    this.clearEditorState();
+    this.highlightBridge?.dispose();
     this.playerBar?.unmount();
     this.unsubscribeController?.();
-    this.unsubscribeVoices?.();
     this.controller?.dispose();
     this.engine?.dispose();
   }
@@ -1696,15 +1778,23 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   }
   readSelection(view) {
     const editor = view.editor;
-    const fromPos = editor.getCursor("from");
-    const toPos = editor.getCursor("to");
-    const fromOffset = editor.posToOffset(fromPos);
-    const toOffset = editor.posToOffset(toPos);
+    const fromOffset = editor.posToOffset(editor.getCursor("from"));
+    const toOffset = editor.posToOffset(editor.getCursor("to"));
     if (toOffset <= fromOffset) {
       new import_obsidian3.Notice("Select some text to read aloud.");
       return;
     }
-    const selectedText = editor.getValue().slice(fromOffset, toOffset);
+    this.readRange(view, fromOffset, toOffset);
+  }
+  readRange(view, rawFrom, rawTo) {
+    const fullText = view.editor.getValue();
+    const fromOffset = Math.max(0, Math.min(rawFrom, fullText.length));
+    const toOffset = Math.max(fromOffset, Math.min(rawTo, fullText.length));
+    if (toOffset <= fromOffset) {
+      new import_obsidian3.Notice("No readable text found in selection.");
+      return;
+    }
+    const selectedText = fullText.slice(fromOffset, toOffset);
     const options = toExtractionOptions(this.settings, fromOffset);
     if (fromOffset > 0) options.skipFrontmatter = false;
     const extracted = extractSpeechFromMarkdown(selectedText, options);
@@ -1713,6 +1803,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       new import_obsidian3.Notice("No readable text found in selection.");
       return;
     }
+    this.lastSelectionRange = { from: fromOffset, to: toOffset };
     this.startInView(view, "selection", extracted, segments, 0);
   }
   readNote(view) {
@@ -1723,6 +1814,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       new import_obsidian3.Notice("No readable text found in this note.");
       return;
     }
+    this.lastSelectionRange = null;
     this.startInView(view, "note", extracted, segments, 0);
   }
   readFromCursor(view) {
@@ -1734,6 +1826,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       new import_obsidian3.Notice("No readable text found in this note.");
       return;
     }
+    this.lastSelectionRange = null;
     const startIndex = segments.findIndex((seg) => seg.sourceEnd > cursorOffset);
     this.startInView(view, "cursor", extracted, segments, startIndex === -1 ? 0 : startIndex);
   }
@@ -1741,6 +1834,17 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
     if (!view) {
       this.controller.dismissEditNotice();
+      this.playerBar.unmount();
+      return;
+    }
+    if (this.lastSessionOrigin === "selection") {
+      if (view.editor.somethingSelected()) {
+        this.readSelection(view);
+      } else if (this.lastSelectionRange) {
+        this.readRange(view, this.lastSelectionRange.from, this.lastSelectionRange.to);
+      } else {
+        this.readNote(view);
+      }
       return;
     }
     if (this.lastSessionOrigin === "cursor") {
@@ -1754,7 +1858,8 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.lastSessionOrigin = origin;
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
-    this.attachToView(view);
+    this.highlightBridge.setTargetContainer(view.containerEl);
+    this.playerBar.mount(view.contentEl);
     this.controller.startSession({
       filePath,
       origin,
@@ -1765,39 +1870,24 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       voicePreference: toVoicePreference(this.settings)
     });
   }
+  stopIfNoteChanged(nextFilePath) {
+    const snap = this.controller.getSnapshot();
+    if (!snap.filePath) return;
+    if (snap.state === "idle" && !snap.editedMidRead) return;
+    if (nextFilePath !== snap.filePath) {
+      this.stopPlayback();
+    }
+  }
   stopPlayback() {
     this.controller.stop();
-    this.clearEditorState();
-    this.playerBar.unmount();
-  }
-  attachToView(view) {
-    this.clearEditorState();
-    const cm = view.editor.cm ?? null;
-    this.activeEditorView = cm;
-    if (cm?.scrollDOM) {
-      this.activeScrollEl = cm.scrollDOM;
-      this.activeScrollEl.addEventListener("wheel", this.onManualScroll, { passive: true });
-      this.activeScrollEl.addEventListener("touchstart", this.onManualScroll, { passive: true });
-    }
-    this.playerBar.mount(view.contentEl);
-  }
-  clearEditorState() {
-    if (this.activeEditorView) {
-      clearHighlightFromEditor(this.activeEditorView);
-      this.activeEditorView = null;
-    }
-    if (this.activeScrollEl) {
-      this.activeScrollEl.removeEventListener("wheel", this.onManualScroll);
-      this.activeScrollEl.removeEventListener("touchstart", this.onManualScroll);
-      this.activeScrollEl = null;
-    }
+    this.highlightBridge.setTargetContainer(null);
     this.lastFollowedSegmentIndex = -1;
+    this.playerBar.unmount();
   }
   handleSnapshot(snapshot) {
     this.playerBar.update(snapshot);
-    if (!this.activeEditorView) return;
     if (snapshot.state === "idle" || snapshot.state === "completed" || snapshot.state === "error" || !snapshot.currentSegment || this.settings.highlightStyle === "off") {
-      clearHighlightFromEditor(this.activeEditorView);
+      this.highlightBridge.clearAll();
       return;
     }
     const sentenceRange = {
@@ -1809,8 +1899,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     if (shouldFollow) {
       this.lastFollowedSegmentIndex = snapshot.currentIndex;
     }
-    applyHighlightToEditor(
-      this.activeEditorView,
+    this.highlightBridge.applyHighlight(
       { sentence: sentenceRange, word: wordRange },
       shouldFollow ? sentenceRange : null
     );
