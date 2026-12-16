@@ -124,20 +124,224 @@
   letter-spacing: normal;
   color: var(--text-muted);
   white-space: nowrap;
+  background: transparent;
+  border: none;
+  padding: 2px 6px;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  cursor: pointer;
 }
 
-.cicero-settings-hint {
-  margin: 0 0 12px;
+.cicero-progress:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+/* Settings */
+.cicero-setting-block {
+  border-top: none;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.cicero-setting-block .setting-item-info {
+  width: 100%;
+  margin-inline-end: 0;
+}
+
+.cicero-setting-intro {
+  padding-top: 0;
+  padding-bottom: 12px;
+}
+
+.cicero-intro-subtitle {
+  margin: 0;
   font-size: var(--font-ui-small);
   color: var(--text-muted);
-  line-height: 1.45;
 }
 
-.cicero-test-input {
+.cicero-preview-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.cicero-preview-box {
   width: 100%;
-  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+}
+
+.cicero-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.cicero-preview-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cicero-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.cicero-preview-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.cicero-preview-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.cicero-preview-input {
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  font-family: var(--font-text);
   font-size: var(--font-ui-small);
+  line-height: 1.5;
+  color: var(--text-normal);
+  background: transparent;
+  border: none;
+  box-shadow: none;
   resize: vertical;
+}
+
+.cicero-preview-input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.cicero-voice-footer-row {
+  padding-top: 4px;
+  padding-bottom: 12px;
+}
+
+.cicero-voice-footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.cicero-voice-help {
+  flex: 1 1 auto;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cicero-voice-help-summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  list-style: none;
+}
+
+.cicero-voice-help-summary:hover {
+  color: var(--text-normal);
+}
+
+.cicero-voice-help-body {
+  margin: 8px 0 0;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.cicero-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cicero-refresh-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.cicero-refresh-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cicero-refresh-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cicero-mono-select {
+  font-family: var(--font-monospace);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+}
+
+.cicero-section-desc-row {
+  padding-top: 0;
+  padding-bottom: 8px;
+}
+
+.cicero-section-desc {
+  margin: 0;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.cicero-privacy-row {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.cicero-privacy-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cicero-privacy-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.cicero-privacy-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.is-mobile .cicero-preview-btn,
+.is-mobile .cicero-refresh-btn {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 .is-mobile .cicero-toolbar {

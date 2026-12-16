@@ -1,7 +1,8 @@
 import { Menu, setIcon } from 'obsidian';
 import { PlaybackSnapshot } from '../playback/controller';
+import { SPEED_OPTIONS, formatSpeed } from '../settings-helpers';
 
-export const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
+export { SPEED_OPTIONS, formatSpeed };
 
 export interface PlayerBarCallbacks {
   onTogglePlayPause: () => void;
@@ -9,6 +10,7 @@ export interface PlayerBarCallbacks {
   onNext: () => void;
   onStop: () => void;
   onRateChange: (rate: number) => void;
+  onResumeFollow?: () => void;
 }
 
 export class PlayerBar {
@@ -93,10 +95,16 @@ export class PlayerBar {
     // Right group: sentence progress + close
     const rightGroup = toolbar.createDiv({ cls: 'cicero-toolbar-right' });
 
-    this.progressEl = rightGroup.createSpan({
+    this.progressEl = rightGroup.createEl('button', {
       cls: 'cicero-progress',
-      attr: { 'aria-live': 'polite' },
+      attr: {
+        type: 'button',
+        'aria-live': 'polite',
+        'aria-label': 'Scroll to current sentence',
+        title: 'Scroll to current sentence',
+      },
     });
+    this.progressEl.addEventListener('click', () => this.callbacks.onResumeFollow?.());
 
     this.createIconButton(rightGroup, 'x', 'Close player and stop reading', () =>
       this.callbacks.onStop(),
@@ -189,12 +197,6 @@ export class PlayerBar {
     btn.addEventListener('click', onClick);
     return btn;
   }
-}
-
-export function formatSpeed(rate: number): string {
-  const rounded = Math.round(rate * 100) / 100;
-  if (Number.isInteger(rounded)) return `${rounded.toFixed(1)}×`;
-  return `${rounded}×`;
 }
 
 function findClosestSpeed(rate: number): number {

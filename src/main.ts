@@ -11,9 +11,11 @@ import {
   CiceroSettingsHost,
   CiceroSettingTab,
   DEFAULT_SETTINGS,
+  migrateSettings,
   toExtractionOptions,
   toVoicePreference,
 } from './settings';
+import { LegacyCiceroSettings } from './settings-helpers';
 import { extractSpeechFromMarkdown } from './text/markdown-extractor';
 import { segmentSpeech } from './text/segmenter';
 import { PlayerBar } from './ui/player-bar';
@@ -30,6 +32,9 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   private userScrolledAway = false;
   private lastFollowedSegmentIndex = -1;
   private lastSelectionRange: { from: number; to: number } | null = null;
+  private previewActive = false;
+  private previewToken = 0;
+  private previewStateCallback: ((playing: boolean) => void) | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -56,6 +61,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         this.applyRateChange(rate);
         void this.saveSettings();
       },
+      onResumeFollow: () => this.resumeFollow(),
     });
 
     this.unsubscribeController = this.controller.subscribe(snapshot => {
@@ -190,7 +196,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         const fullText = editor.getValue();
         let source = fullText;
         let baseOffset = 0;
-        let skipFrontmatter = this.settings.skipFrontmatter;
+        let skipFrontmatter = !this.settings.readProperties;
 
         if (snap.origin === 'selection' && this.lastSelectionRange) {
           const from = Math.max(0, Math.min(this.lastSelectionRange.from, fullText.length));
@@ -239,8 +245,8 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   }
 
   async loadSettings(): Promise<void> {
-    const saved = (await this.loadData()) as Partial<CiceroSettings> | null;
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+    const saved = (await this.loadData()) as LegacyCiceroSettings | null;
+    this.settings = migrateSettings(saved);
   }
 
   async saveSettings(): Promise<void> {
@@ -263,8 +269,32 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     return this.engine.refreshVoices();
   }
 
-  previewVoice(sampleText: string): void {
-    this.controller.stop();
+  isPreviewPlaying(): boolean {
+    return this.previewActive;
+  }
+
+  togglePreview(sampleText: string, onStateChange: (playing: boolean) => void): void {
+    if (this.previewActive) {
+      this.stopPreview();
+      onStateChange(false);
+      return;
+    }
+
+    this.stopPlayback();
+    this.previewToken += 1;
+    const token = this.previewToken;
+    this.previewActive = true;
+    this.previewStateCallback = onStateChange;
+    onStateChange(true);
+
+    const finish = (): void => {
+      if (this.previewToken !== token) return;
+      this.previewActive = false;
+      const cb = this.previewStateCallback;
+      this.previewStateCallback = null;
+      cb?.(false);
+    };
+
     const voice = resolveVoice(this.engine.getVoices(), toVoicePreference(this.settings));
     this.engine.speak(
       {
@@ -278,14 +308,20 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         onBoundary: () => undefined,
         onPause: () => undefined,
         onResume: () => undefined,
-        onEnd: () => undefined,
-        onError: () => undefined,
+        onEnd: finish,
+        onError: finish,
       },
     );
   }
 
   stopPreview(): void {
+    if (!this.previewActive) return;
+    this.previewToken += 1;
+    this.previewActive = false;
     this.engine.stop();
+    const cb = this.previewStateCallback;
+    this.previewStateCallback = null;
+    cb?.(false);
   }
 
   private readSelection(view: MarkdownView): void {
@@ -348,6 +384,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     segments: ReturnType<typeof segmentSpeech>,
     startIndex: number,
   ): void {
+    this.stopPreview();
     const filePath = view.file?.path ?? '';
     this.userScrolledAway = false;
     this.lastFollowedSegmentIndex = -1;
@@ -364,6 +401,12 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       rate: this.settings.speed,
       voicePreference: toVoicePreference(this.settings),
     });
+  }
+
+  private resumeFollow(): void {
+    this.userScrolledAway = false;
+    this.lastFollowedSegmentIndex = -1;
+    this.handleSnapshot(this.controller.getSnapshot());
   }
 
   private stopIfNoteChanged(nextFilePath: string | null): void {
