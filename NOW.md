@@ -1,7 +1,7 @@
 # Now
 
 ## State
-- **Phase:** `0.2.0` ready on main, untagged (Engine A only — Web Speech, zero runtime deps, MIT-clean). `0.1.0` tagged and released.
+- **Phase:** `0.2.0` released 2026-12-16 (Engine A only — Web Speech, zero runtime deps, MIT-clean). `0.1.0` tagged and released.
 - **Platforms:** macOS verified; `isDesktopOnly: true` until iPhone testing passes (Windows/Android untested, not claimed).
 - **Completed:**
   - 0.2.0: Better voices section (Apple guide link on Mac, menu paths per OS, refresh on window focus and on `voiceschanged`), voice dropdown grouped Premium / Enhanced / Other voices, quality inferred only from name suffix (else unknown), strict local voice selection (no remote or cross-language fallback, install message instead), hidden `narrationChunking` setting with a `devTools`-gated comparison command, measurements and `say` verdict in `docs/FEASIBILITY.md` §6, two-minute iPhone/iPad check in `docs/TESTING.md` §0.
