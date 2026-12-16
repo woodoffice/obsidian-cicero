@@ -30,6 +30,7 @@ describe('WebSpeechEngine', () => {
       { name: 'Cloud Voice', lang: 'en-US', voiceURI: 'Cloud Voice', localService: false, default: false },
     ] as SpeechSynthesisVoice[];
 
+    const spoken: FakeUtterance[] = [];
     const fakeSynth = {
       getVoices: () => fakeVoices,
       addEventListener: () => undefined,
@@ -37,7 +38,10 @@ describe('WebSpeechEngine', () => {
       cancel: () => calls.push('cancel'),
       resume: () => calls.push('resume'),
       pause: () => calls.push('pause'),
-      speak: () => calls.push('speak'),
+      speak: (u: FakeUtterance) => {
+        calls.push('speak');
+        spoken.push(u);
+      },
     };
 
     vi.stubGlobal('window', { speechSynthesis: fakeSynth });
@@ -49,9 +53,9 @@ describe('WebSpeechEngine', () => {
     const voices = engine.getVoices();
     expect(voices.map(v => v.id)).toEqual(['Ava (Premium)']);
 
-    // speak() must call cancel() then resume() before speak()
+    // speak() must call cancel() then resume() before speak(), supporting up to 3.0x rate
     engine.speak(
-      { text: 'Hello.', voiceId: 'Ava (Premium)', rate: 1.0 },
+      { text: 'Hello.', voiceId: 'Ava (Premium)', rate: 3.0 },
       {
         onStart: () => undefined,
         onBoundary: () => undefined,
@@ -62,6 +66,7 @@ describe('WebSpeechEngine', () => {
       },
     );
     expect(calls).toEqual(['cancel', 'resume', 'speak']);
+    expect(spoken[0].rate).toBe(3.0);
 
     // stop() must call cancel() then resume()
     calls.length = 0;

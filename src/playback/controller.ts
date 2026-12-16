@@ -15,10 +15,10 @@ export interface PlaybackSnapshot {
   totalSegments: number;
   currentSegment: SpeechSegment | null;
   wordRange: SourceRange | null;
+  highlightValid: boolean;
   rate: number;
   activeVoice: VoiceInfo | null;
   errorMessage: string | null;
-  editedMidRead: boolean;
 }
 
 export interface StartSessionParams {
@@ -30,6 +30,8 @@ export interface StartSessionParams {
   rate: number;
   voicePreference: VoicePreference;
 }
+
+export type ReconcileResult = 'ignored' | 'reconciled' | 'paused' | 'stopped';
 
 type SnapshotListener = (snapshot: PlaybackSnapshot) => void;
 
@@ -46,11 +48,12 @@ export class PlaybackController {
   private segments: SpeechSegment[] = [];
   private currentIndex = 0;
   private wordRange: SourceRange | null = null;
+  private highlightValid = true;
+  private needsRestartOnResume = false;
   private rate = 1.0;
   private voicePreference: VoicePreference = { voiceId: '', voiceName: '', voiceLang: '' };
   private activeVoice: VoiceInfo | null = null;
   private errorMessage: string | null = null;
-  private editedMidRead = false;
 
   constructor(engine: SpeechEngine) {
     this.engine = engine;
@@ -71,10 +74,10 @@ export class PlaybackController {
       totalSegments: this.segments.length,
       currentSegment,
       wordRange: this.wordRange,
+      highlightValid: this.highlightValid,
       rate: this.rate,
       activeVoice: this.activeVoice,
       errorMessage: this.errorMessage,
-      editedMidRead: this.editedMidRead,
     };
   }
 
@@ -99,8 +102,9 @@ export class PlaybackController {
     this.voicePreference = { ...params.voicePreference };
     this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
     this.wordRange = null;
+    this.highlightValid = true;
+    this.needsRestartOnResume = false;
     this.errorMessage = null;
-    this.editedMidRead = false;
 
     if (this.segments.length === 0) {
       this.state = 'idle';
@@ -132,9 +136,9 @@ export class PlaybackController {
       this.engine.pause();
       this.emit();
     } else {
-      // Queue-level pause fallback
       this.utteranceToken += 1;
       this.engine.stop();
+      this.needsRestartOnResume = true;
       this.state = 'paused';
       this.emit();
     }
@@ -142,13 +146,14 @@ export class PlaybackController {
 
   resume(): void {
     if (this.state !== 'paused') return;
-    if (this.engine.capabilities.supportsPause) {
-      this.state = 'playing';
-      this.engine.resume();
-      this.emit();
-    } else {
+    if (this.needsRestartOnResume || !this.engine.capabilities.supportsPause) {
+      this.needsRestartOnResume = false;
       this.speakCurrent();
+      return;
     }
+    this.state = 'playing';
+    this.engine.resume();
+    this.emit();
   }
 
   stop(): void {
@@ -157,8 +162,9 @@ export class PlaybackController {
     this.engine.stop();
     this.state = 'idle';
     this.wordRange = null;
+    this.highlightValid = true;
+    this.needsRestartOnResume = false;
     this.errorMessage = null;
-    this.editedMidRead = false;
     this.filePath = null;
     this.origin = null;
     this.extracted = null;
@@ -174,16 +180,35 @@ export class PlaybackController {
       this.engine.stop();
       this.state = 'completed';
       this.wordRange = null;
+      this.needsRestartOnResume = false;
       this.emit();
       return;
     }
     this.currentIndex += 1;
+    if (this.state === 'paused') {
+      this.utteranceToken += 1;
+      this.engine.stop();
+      this.wordRange = null;
+      this.highlightValid = true;
+      this.needsRestartOnResume = true;
+      this.emit();
+      return;
+    }
     this.speakCurrent();
   }
 
   previous(): void {
     if (this.segments.length === 0) return;
     this.currentIndex = Math.max(0, this.currentIndex - 1);
+    if (this.state === 'paused') {
+      this.utteranceToken += 1;
+      this.engine.stop();
+      this.wordRange = null;
+      this.highlightValid = true;
+      this.needsRestartOnResume = true;
+      this.emit();
+      return;
+    }
     this.speakCurrent();
   }
 
@@ -191,6 +216,12 @@ export class PlaybackController {
     this.rate = rate;
     if (this.state === 'playing' || this.state === 'starting') {
       this.speakCurrent();
+    } else if (this.state === 'paused') {
+      // Do not unexpectedly resume paused playback; apply new rate when user presses play.
+      this.utteranceToken += 1;
+      this.engine.stop();
+      this.needsRestartOnResume = true;
+      this.emit();
     } else {
       this.emit();
     }
@@ -201,31 +232,74 @@ export class PlaybackController {
     this.activeVoice = resolveVoice(this.engine.getVoices(), this.voicePreference);
     if (this.state === 'playing' || this.state === 'starting') {
       this.speakCurrent();
+    } else if (this.state === 'paused') {
+      this.utteranceToken += 1;
+      this.engine.stop();
+      this.needsRestartOnResume = true;
+      this.emit();
     } else {
       this.emit();
     }
   }
 
-  notifyNoteEdited(filePath: string): void {
-    if (!this.filePath || this.filePath !== filePath) return;
-    if (this.state !== 'playing' && this.state !== 'starting' && this.state !== 'paused') return;
+  /**
+   * Reconciles a live document edit against the active reading session.
+   * - If the current sentence still exists unchanged, shifts source offsets and continues safely.
+   * - Otherwise pauses gracefully, clears invalid highlights, and positions at the nearest valid sentence
+   *   so playback resumes cleanly when the user explicitly presses play.
+   */
+  reconcileEdit(
+    filePath: string,
+    nextExtracted: ExtractedSpeech,
+    nextSegments: SpeechSegment[],
+  ): ReconcileResult {
+    if (!this.filePath || this.filePath !== filePath) return 'ignored';
+    if (this.state !== 'playing' && this.state !== 'starting' && this.state !== 'paused') {
+      return 'ignored';
+    }
 
+    if (nextSegments.length === 0) {
+      this.stop();
+      return 'stopped';
+    }
+
+    const oldSeg = this.segments[this.currentIndex];
+    if (!oldSeg) {
+      this.stop();
+      return 'stopped';
+    }
+
+    const matchedIndex = findMatchingSegment(nextSegments, oldSeg, this.currentIndex);
+    if (matchedIndex !== -1) {
+      const matchedSeg = nextSegments[matchedIndex];
+      const delta = matchedSeg.sourceStart - oldSeg.sourceStart;
+      this.extracted = nextExtracted;
+      this.segments = nextSegments;
+      this.currentIndex = matchedIndex;
+      this.highlightValid = true;
+      if (this.wordRange) {
+        this.wordRange = {
+          from: Math.max(matchedSeg.sourceStart, this.wordRange.from + delta),
+          to: Math.min(matchedSeg.sourceEnd, this.wordRange.to + delta),
+        };
+      }
+      this.emit();
+      return 'reconciled';
+    }
+
+    // Current sentence was edited or removed: pause gracefully and clear invalid highlights.
     this.utteranceToken += 1;
     this.engine.stop();
-    this.state = 'idle';
+    this.extracted = nextExtracted;
+    this.segments = nextSegments;
+    const nearestIdx = nextSegments.findIndex(seg => seg.sourceEnd > oldSeg.sourceStart);
+    this.currentIndex = nearestIdx === -1 ? nextSegments.length - 1 : nearestIdx;
     this.wordRange = null;
-    this.editedMidRead = true;
+    this.highlightValid = false;
+    this.needsRestartOnResume = true;
+    this.state = 'paused';
     this.emit();
-  }
-
-  dismissEditNotice(): void {
-    if (!this.editedMidRead) return;
-    this.editedMidRead = false;
-    this.filePath = null;
-    this.origin = null;
-    this.extracted = null;
-    this.segments = [];
-    this.emit();
+    return 'paused';
   }
 
   dispose(): void {
@@ -248,8 +322,9 @@ export class PlaybackController {
 
     this.state = 'starting';
     this.wordRange = null;
+    this.highlightValid = true;
+    this.needsRestartOnResume = false;
     this.errorMessage = null;
-    this.editedMidRead = false;
     this.emit();
 
     const voice = resolveVoice(this.engine.getVoices(), this.voicePreference);
@@ -304,7 +379,6 @@ export class PlaybackController {
         },
         onError: (code, message) => {
           if (!this.isCurrent(activeSession, activeToken)) return;
-          // Interrupted / canceled errors on active tokens can still occur if the OS preempts speech
           if (code === 'interrupted' || code === 'canceled') {
             this.state = 'idle';
             this.wordRange = null;
@@ -337,4 +411,24 @@ export class PlaybackController {
       listener(snap);
     }
   }
+}
+
+function findMatchingSegment(
+  nextSegments: SpeechSegment[],
+  oldSeg: SpeechSegment,
+  oldIndex: number,
+): number {
+  let bestIdx = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < nextSegments.length; i += 1) {
+    if (nextSegments[i].text !== oldSeg.text) continue;
+    const distance = Math.abs(i - oldIndex);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
 }

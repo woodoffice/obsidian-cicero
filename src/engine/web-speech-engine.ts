@@ -176,5 +176,5 @@ function toVoiceInfo(voice: SpeechSynthesisVoice): VoiceInfo {
 
 function clampRate(rate: number): number {
   if (!Number.isFinite(rate)) return 1;
-  return Math.max(0.5, Math.min(2.0, rate));
+  return Math.max(0.5, Math.min(3.0, rate));
 }

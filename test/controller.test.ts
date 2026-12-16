@@ -113,7 +113,6 @@ describe('PlaybackController', () => {
     expect(controller.getSnapshot().state).toBe('playing');
     expect(engine.resumeCount).toBe(1);
 
-    // Finish first sentence -> automatically starts second
     engine.latest().callbacks.onEnd();
     expect(controller.getSnapshot().currentIndex).toBe(1);
     expect(controller.getSnapshot().state).toBe('starting');
@@ -140,17 +139,14 @@ describe('PlaybackController', () => {
     const firstCall = engine.calls[0];
     firstCall.callbacks.onStart();
 
-    // Jump to next sentence
     controller.next();
     expect(controller.getSnapshot().currentIndex).toBe(1);
 
-    // Stale error & end from first utterance must be ignored
     firstCall.callbacks.onError('interrupted', 'interrupted');
     firstCall.callbacks.onEnd();
     expect(controller.getSnapshot().currentIndex).toBe(1);
     expect(controller.getSnapshot().state).toBe('starting');
 
-    // Stop completely; stale start from second utterance must be ignored
     const secondCall = engine.calls[1];
     controller.stop();
     expect(controller.getSnapshot().state).toBe('idle');
@@ -175,7 +171,6 @@ describe('PlaybackController', () => {
     });
 
     engine.latest().callbacks.onStart();
-    // "Read Cicero aloud." -> "Cicero" starts at index 5, length 6
     engine.latest().callbacks.onBoundary('word', 5, 6);
 
     const wordRange = controller.getSnapshot().wordRange;
@@ -183,13 +178,42 @@ describe('PlaybackController', () => {
     expect(md.slice(wordRange!.from, wordRange!.to)).toBe('Cicero');
   });
 
-  it('stops and flags editedMidRead only when the active note is edited', () => {
+  it('changes speed while playing without losing sentence position or overlapping speech', () => {
     const engine = new MockSpeechEngine();
     const controller = new PlaybackController(engine);
-    const { extracted, segments } = makeFixture('First. Second.');
+    const { extracted, segments } = makeFixture('First sentence. Second sentence. Third sentence.');
 
     controller.startSession({
-      filePath: 'active.md',
+      filePath: 'note.md',
+      origin: 'note',
+      extracted,
+      segments,
+      startIndex: 1,
+      rate: 1.0,
+      voicePreference: { voiceId: '', voiceName: '', voiceLang: '' },
+    });
+
+    const initialCall = engine.latest();
+    initialCall.callbacks.onStart();
+
+    controller.setRate(2.5);
+    expect(controller.getSnapshot().currentIndex).toBe(1);
+    expect(controller.getSnapshot().rate).toBe(2.5);
+    expect(engine.latest().request.rate).toBe(2.5);
+    expect(engine.latest().request.text).toBe('Second sentence.');
+
+    // Stale end from the 1.0x utterance must not advance to Third sentence
+    initialCall.callbacks.onEnd();
+    expect(controller.getSnapshot().currentIndex).toBe(1);
+  });
+
+  it('changes speed while paused without unexpectedly resuming, then applies new rate on resume', () => {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    const { extracted, segments } = makeFixture('First sentence. Second sentence.');
+
+    controller.startSession({
+      filePath: 'note.md',
       origin: 'note',
       extracted,
       segments,
@@ -198,15 +222,111 @@ describe('PlaybackController', () => {
     });
     engine.latest().callbacks.onStart();
 
-    // Editing another file has no effect
-    controller.notifyNoteEdited('other.md');
-    expect(controller.getSnapshot().state).toBe('playing');
-    expect(controller.getSnapshot().editedMidRead).toBe(false);
+    controller.pause();
+    expect(controller.getSnapshot().state).toBe('paused');
 
-    // Editing the active file stops playback and flags editedMidRead
-    controller.notifyNoteEdited('active.md');
+    const callsBeforeRateChange = engine.calls.length;
+    controller.setRate(1.5);
+    expect(controller.getSnapshot().state).toBe('paused');
+    expect(controller.getSnapshot().rate).toBe(1.5);
+    expect(engine.calls.length).toBe(callsBeforeRateChange);
+
+    // Explicit resume speaks the current sentence at the updated 1.5x speed
+    controller.resume();
+    expect(engine.calls.length).toBe(callsBeforeRateChange + 1);
+    expect(engine.latest().request.rate).toBe(1.5);
+    expect(engine.latest().request.text).toBe('First sentence.');
+  });
+
+  it('reconciles edits elsewhere in the note seamlessly without stopping playback', () => {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    const originalMd = 'First sentence. Second sentence. Third sentence.';
+    const initial = makeFixture(originalMd);
+
+    controller.startSession({
+      filePath: 'active.md',
+      origin: 'note',
+      extracted: initial.extracted,
+      segments: initial.segments,
+      startIndex: 1,
+      rate: 1.0,
+      voicePreference: { voiceId: '', voiceName: '', voiceLang: '' },
+    });
+    engine.latest().callbacks.onStart();
+
+    // Edit another file -> ignored
+    expect(controller.reconcileEdit('other.md', initial.extracted, initial.segments)).toBe('ignored');
+
+    // Insert a new sentence BEFORE the active sentence
+    const editedMd = 'Added intro. First sentence. Second sentence. Third sentence.';
+    const updated = makeFixture(editedMd);
+    const result = controller.reconcileEdit('active.md', updated.extracted, updated.segments);
+
+    expect(result).toBe('reconciled');
+    const snap = controller.getSnapshot();
+    expect(snap.state).toBe('playing');
+    expect(snap.highlightValid).toBe(true);
+    expect(snap.currentIndex).toBe(2);
+    expect(snap.totalSegments).toBe(4);
+    expect(editedMd.slice(snap.currentSegment!.sourceStart, snap.currentSegment!.sourceEnd)).toBe(
+      'Second sentence.',
+    );
+  });
+
+  it('pauses gracefully and clears invalid highlights when the active sentence itself is edited', () => {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    const initial = makeFixture('First sentence. Second sentence. Third sentence.');
+
+    controller.startSession({
+      filePath: 'active.md',
+      origin: 'note',
+      extracted: initial.extracted,
+      segments: initial.segments,
+      startIndex: 1,
+      rate: 1.0,
+      voicePreference: { voiceId: '', voiceName: '', voiceLang: '' },
+    });
+    engine.latest().callbacks.onStart();
+
+    // Modify the currently spoken sentence
+    const editedMd = 'First sentence. Second sentence rewritten. Third sentence.';
+    const updated = makeFixture(editedMd);
+    const result = controller.reconcileEdit('active.md', updated.extracted, updated.segments);
+
+    expect(result).toBe('paused');
+    const snap = controller.getSnapshot();
+    expect(snap.state).toBe('paused');
+    expect(snap.highlightValid).toBe(false);
+    expect(snap.wordRange).toBeNull();
+    expect(snap.currentIndex).toBe(1);
+
+    // Explicit play resumes cleanly from the valid rewritten sentence
+    controller.resume();
+    expect(engine.latest().request.text).toBe('Second sentence rewritten.');
+    expect(controller.getSnapshot().highlightValid).toBe(true);
+  });
+
+  it('stops cleanly when all readable text is deleted mid-read', () => {
+    const engine = new MockSpeechEngine();
+    const controller = new PlaybackController(engine);
+    const initial = makeFixture('Only sentence.');
+
+    controller.startSession({
+      filePath: 'active.md',
+      origin: 'note',
+      extracted: initial.extracted,
+      segments: initial.segments,
+      rate: 1.0,
+      voicePreference: { voiceId: '', voiceName: '', voiceLang: '' },
+    });
+    engine.latest().callbacks.onStart();
+
+    const empty = makeFixture('');
+    const result = controller.reconcileEdit('active.md', empty.extracted, empty.segments);
+    expect(result).toBe('stopped');
     expect(controller.getSnapshot().state).toBe('idle');
-    expect(controller.getSnapshot().editedMidRead).toBe(true);
   });
 
   it('uses queue-level pause fallback when engine does not support native pause', () => {
