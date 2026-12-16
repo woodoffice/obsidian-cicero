@@ -45,6 +45,10 @@
   gap: 4px;
 }
 
+.cicero-toolbar-spacer {
+  flex: 1 1 auto;
+}
+
 .cicero-icon-btn {
   display: inline-flex;
   align-items: center;

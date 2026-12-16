@@ -1349,7 +1349,9 @@ var PlayerBar = class {
   nextBtn = null;
   speedBtn = null;
   speedLabelEl = null;
+  highlightBtn = null;
   currentRate = 1;
+  highlightEnabled = true;
   collapsed = false;
   constructor(callbacks) {
     this.callbacks = callbacks;
@@ -1417,8 +1419,16 @@ var PlayerBar = class {
       event.preventDefault();
       this.openSpeedMenu();
     });
-    this.createIconButton(
+    this.highlightBtn = this.createIconButton(
       group,
+      "eye",
+      "Hide reading highlight",
+      () => this.callbacks.onToggleHighlight()
+    );
+    this.renderHighlightButton();
+    toolbar.createDiv({ cls: "cicero-toolbar-spacer" });
+    this.createIconButton(
+      toolbar,
       "x",
       "Close player and stop reading",
       () => this.callbacks.onStop()
@@ -1430,6 +1440,10 @@ var PlayerBar = class {
   setCollapsed(collapsed, snapshot) {
     this.collapsed = collapsed;
     this.update(snapshot);
+  }
+  setHighlightEnabled(enabled) {
+    this.highlightEnabled = enabled;
+    this.renderHighlightButton();
   }
   update(snapshot) {
     if (!this.containerEl) return;
@@ -1457,6 +1471,7 @@ var PlayerBar = class {
     if (this.speedLabelEl) {
       this.speedLabelEl.setText(formatSpeed(snapshot.rate));
     }
+    this.renderHighlightButton();
   }
   unmount() {
     this.containerEl?.remove();
@@ -1468,7 +1483,17 @@ var PlayerBar = class {
     this.nextBtn = null;
     this.speedBtn = null;
     this.speedLabelEl = null;
+    this.highlightBtn = null;
     this.collapsed = false;
+  }
+  renderHighlightButton() {
+    if (!this.highlightBtn) return;
+    this.highlightBtn.empty();
+    (0, import_obsidian.setIcon)(this.highlightBtn, this.highlightEnabled ? "eye" : "eye-off");
+    const label = this.highlightEnabled ? "Hide reading highlight" : "Show reading highlight";
+    this.highlightBtn.setAttribute("aria-label", label);
+    this.highlightBtn.setAttribute("title", label);
+    this.highlightBtn.setAttribute("aria-pressed", String(this.highlightEnabled));
   }
   openSpeedMenu() {
     if (!this.speedBtn) return;
@@ -2000,6 +2025,8 @@ function segmentSpeech(extracted, options = {}) {
 }
 
 // src/main.ts
+var WAVEFORM_ICON_ID = "cicero-waveform";
+var WAVEFORM_ICON_SVG = '<path d="M16 40v20M33 18v64M50 32v36M67 24v52M84 40v20" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>';
 var CiceroPlugin = class extends import_obsidian3.Plugin {
   settings = { ...DEFAULT_SETTINGS };
   engine;
@@ -2015,8 +2042,13 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
   previewStateCallback = null;
   headerActions = /* @__PURE__ */ new Map();
   activePlaybackView = null;
+  lastEnabledHighlightStyle = "sentence-word";
   async onload() {
     await this.loadSettings();
+    (0, import_obsidian3.addIcon)(WAVEFORM_ICON_ID, WAVEFORM_ICON_SVG);
+    if (this.settings.highlightStyle !== "off") {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+    }
     this.engine = new WebSpeechEngine();
     this.controller = new PlaybackController(this.engine);
     this.highlightBridge = new EditorHighlightBridge(() => {
@@ -2041,14 +2073,16 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         this.applyRateChange(rate);
         void this.saveSettings();
       },
+      onToggleHighlight: () => this.toggleHighlightVisibility(),
       onStop: () => this.stopPlayback()
     });
+    this.playerBar.setHighlightEnabled(this.settings.highlightStyle !== "off");
     this.unsubscribeController = this.controller.subscribe((snapshot) => {
       this.handleSnapshot(snapshot);
     });
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
-    this.addRibbonIcon("speech", "Read note with Cicero", () => {
+    this.addRibbonIcon(WAVEFORM_ICON_ID, "Read note with Cicero", () => {
       const view = this.app.workspace.getActiveViewOfType(import_obsidian3.MarkdownView);
       if (!view) {
         new import_obsidian3.Notice("Open a note to read aloud.");
@@ -2142,11 +2176,11 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
         if (!view) return;
         if (editor.somethingSelected()) {
           menu.addItem((item) => {
-            item.setTitle("Read selection with Cicero").setIcon("speech").onClick(() => this.readSelection(view));
+            item.setTitle("Read selection with Cicero").setIcon(WAVEFORM_ICON_ID).onClick(() => this.readSelection(view));
           });
         }
         menu.addItem((item) => {
-          item.setTitle("Read from here with Cicero").setIcon("speech").onClick(() => this.readFromCursor(view));
+          item.setTitle("Read from here with Cicero").setIcon(WAVEFORM_ICON_ID).onClick(() => this.readFromCursor(view));
         });
       })
     );
@@ -2219,7 +2253,21 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.settings = migrateSettings(saved);
   }
   async saveSettings() {
+    if (this.settings.highlightStyle !== "off") {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+    }
+    this.playerBar?.setHighlightEnabled(this.settings.highlightStyle !== "off");
     await this.saveData(this.settings);
+    this.handleSnapshot(this.controller.getSnapshot());
+  }
+  toggleHighlightVisibility() {
+    if (this.settings.highlightStyle === "off") {
+      this.settings.highlightStyle = this.lastEnabledHighlightStyle;
+    } else {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+      this.settings.highlightStyle = "off";
+    }
+    void this.saveSettings();
   }
   applyRateChange(rate) {
     this.controller.setRate(rate);
@@ -2368,7 +2416,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
       if (leaf.view instanceof import_obsidian3.MarkdownView) {
         liveViews.add(leaf.view);
         if (!this.headerActions.has(leaf.view)) {
-          const btn = leaf.view.addAction("speech", "Read aloud with Cicero", () => {
+          const btn = leaf.view.addAction(WAVEFORM_ICON_ID, "Read aloud with Cicero", () => {
             this.handleHeaderTrigger(leaf.view);
           });
           btn.addClass("cicero-header-action");

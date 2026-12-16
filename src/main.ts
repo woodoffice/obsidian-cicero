@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Plugin } from 'obsidian';
+import { MarkdownView, Notice, Plugin, addIcon } from 'obsidian';
 import {
   EditorHighlightBridge,
   createCiceroHighlightExtension,
@@ -20,6 +20,11 @@ import { extractSpeechFromMarkdown } from './text/markdown-extractor';
 import { segmentSpeech } from './text/segmenter';
 import { PlayerBar } from './ui/player-bar';
 
+const WAVEFORM_ICON_ID = 'cicero-waveform';
+// 5-bar waveform matching the provided reference SVG (100x100 viewBox per Obsidian addIcon API).
+const WAVEFORM_ICON_SVG =
+  '<path d="M16 40v20M33 18v64M50 32v36M67 24v52M84 40v20" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/>';
+
 export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   settings: CiceroSettings = { ...DEFAULT_SETTINGS };
   engine!: SpeechEngine;
@@ -37,9 +42,15 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   private previewStateCallback: ((playing: boolean) => void) | null = null;
   private readonly headerActions = new Map<MarkdownView, HTMLElement>();
   private activePlaybackView: MarkdownView | null = null;
+  private lastEnabledHighlightStyle: 'sentence-word' | 'sentence' = 'sentence-word';
 
   async onload(): Promise<void> {
     await this.loadSettings();
+    addIcon(WAVEFORM_ICON_ID, WAVEFORM_ICON_SVG);
+
+    if (this.settings.highlightStyle !== 'off') {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+    }
 
     this.engine = new WebSpeechEngine();
     this.controller = new PlaybackController(this.engine);
@@ -66,8 +77,10 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         this.applyRateChange(rate);
         void this.saveSettings();
       },
+      onToggleHighlight: () => this.toggleHighlightVisibility(),
       onStop: () => this.stopPlayback(),
     });
+    this.playerBar.setHighlightEnabled(this.settings.highlightStyle !== 'off');
 
     this.unsubscribeController = this.controller.subscribe(snapshot => {
       this.handleSnapshot(snapshot);
@@ -76,7 +89,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
     this.registerEditorExtension(createCiceroHighlightExtension(this.highlightBridge));
     this.addSettingTab(new CiceroSettingTab(this.app, this));
 
-    this.addRibbonIcon('speech', 'Read note with Cicero', () => {
+    this.addRibbonIcon(WAVEFORM_ICON_ID, 'Read note with Cicero', () => {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       if (!view) {
         new Notice('Open a note to read aloud.');
@@ -182,7 +195,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
           menu.addItem(item => {
             item
               .setTitle('Read selection with Cicero')
-              .setIcon('speech')
+              .setIcon(WAVEFORM_ICON_ID)
               .onClick(() => this.readSelection(view));
           });
         }
@@ -190,7 +203,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
         menu.addItem(item => {
           item
             .setTitle('Read from here with Cicero')
-            .setIcon('speech')
+            .setIcon(WAVEFORM_ICON_ID)
             .onClick(() => this.readFromCursor(view));
         });
       }),
@@ -276,7 +289,22 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
   }
 
   async saveSettings(): Promise<void> {
+    if (this.settings.highlightStyle !== 'off') {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+    }
+    this.playerBar?.setHighlightEnabled(this.settings.highlightStyle !== 'off');
     await this.saveData(this.settings);
+    this.handleSnapshot(this.controller.getSnapshot());
+  }
+
+  private toggleHighlightVisibility(): void {
+    if (this.settings.highlightStyle === 'off') {
+      this.settings.highlightStyle = this.lastEnabledHighlightStyle;
+    } else {
+      this.lastEnabledHighlightStyle = this.settings.highlightStyle;
+      this.settings.highlightStyle = 'off';
+    }
+    void this.saveSettings();
   }
 
   applyRateChange(rate: number): void {
@@ -455,7 +483,7 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
       if (leaf.view instanceof MarkdownView) {
         liveViews.add(leaf.view);
         if (!this.headerActions.has(leaf.view)) {
-          const btn = leaf.view.addAction('speech', 'Read aloud with Cicero', () => {
+          const btn = leaf.view.addAction(WAVEFORM_ICON_ID, 'Read aloud with Cicero', () => {
             this.handleHeaderTrigger(leaf.view as MarkdownView);
           });
           btn.addClass('cicero-header-action');

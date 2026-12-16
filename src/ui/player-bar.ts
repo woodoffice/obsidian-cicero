@@ -10,6 +10,7 @@ export interface PlayerBarCallbacks {
   onTogglePlayPause: () => void;
   onNext: () => void;
   onRateChange: (rate: number) => void;
+  onToggleHighlight: () => void;
   onStop: () => void;
 }
 
@@ -24,7 +25,9 @@ export class PlayerBar {
   private nextBtn: HTMLButtonElement | null = null;
   private speedBtn: HTMLButtonElement | null = null;
   private speedLabelEl: HTMLElement | null = null;
+  private highlightBtn: HTMLButtonElement | null = null;
   private currentRate = 1.0;
+  private highlightEnabled = true;
   private collapsed = false;
 
   constructor(callbacks: PlayerBarCallbacks) {
@@ -52,8 +55,8 @@ export class PlayerBar {
     }
     this.containerEl = toolbar;
 
-    // Single compact, left-aligned control group:
-    // Previous · Repeat · Play/Pause · Next · Speed · Close
+    // Left-aligned control group:
+    // Previous · Repeat · Play/Pause · Next · Speed · Highlight toggle
     const group = toolbar.createDiv({ cls: 'cicero-toolbar-controls' });
 
     const transport = group.createDiv({ cls: 'cicero-toolbar-group' });
@@ -94,7 +97,15 @@ export class PlayerBar {
       this.openSpeedMenu();
     });
 
-    this.createIconButton(group, 'x', 'Close player and stop reading', () =>
+    this.highlightBtn = this.createIconButton(group, 'eye', 'Hide reading highlight', () =>
+      this.callbacks.onToggleHighlight(),
+    );
+    this.renderHighlightButton();
+
+    // Flexible spacer pushing Close to the far right
+    toolbar.createDiv({ cls: 'cicero-toolbar-spacer' });
+
+    this.createIconButton(toolbar, 'x', 'Close player and stop reading', () =>
       this.callbacks.onStop(),
     );
   }
@@ -106,6 +117,11 @@ export class PlayerBar {
   setCollapsed(collapsed: boolean, snapshot: PlaybackSnapshot): void {
     this.collapsed = collapsed;
     this.update(snapshot);
+  }
+
+  setHighlightEnabled(enabled: boolean): void {
+    this.highlightEnabled = enabled;
+    this.renderHighlightButton();
   }
 
   update(snapshot: PlaybackSnapshot): void {
@@ -140,6 +156,8 @@ export class PlayerBar {
     if (this.speedLabelEl) {
       this.speedLabelEl.setText(formatSpeed(snapshot.rate));
     }
+
+    this.renderHighlightButton();
   }
 
   unmount(): void {
@@ -152,7 +170,18 @@ export class PlayerBar {
     this.nextBtn = null;
     this.speedBtn = null;
     this.speedLabelEl = null;
+    this.highlightBtn = null;
     this.collapsed = false;
+  }
+
+  private renderHighlightButton(): void {
+    if (!this.highlightBtn) return;
+    this.highlightBtn.empty();
+    setIcon(this.highlightBtn, this.highlightEnabled ? 'eye' : 'eye-off');
+    const label = this.highlightEnabled ? 'Hide reading highlight' : 'Show reading highlight';
+    this.highlightBtn.setAttribute('aria-label', label);
+    this.highlightBtn.setAttribute('title', label);
+    this.highlightBtn.setAttribute('aria-pressed', String(this.highlightEnabled));
   }
 
   private openSpeedMenu(): void {
