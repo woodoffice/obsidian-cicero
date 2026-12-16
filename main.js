@@ -2222,8 +2222,7 @@ var CiceroPlugin = class extends import_obsidian3.Plugin {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         const view = leaf?.view;
-        const filePath = view instanceof import_obsidian3.MarkdownView ? view.file?.path ?? null : null;
-        this.stopIfNoteChanged(filePath);
+        if (view instanceof import_obsidian3.MarkdownView) this.stopIfNoteChanged(view.file?.path ?? null);
         this.syncHeaderActions();
       })
     );

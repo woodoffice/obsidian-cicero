@@ -3,7 +3,7 @@
   "name": "Cicero",
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
-  "description": "Give your notes a voice. Read selected text or a note aloud with on-device voices.",
+  "description": "Read your notes aloud using on-device voices. Listen to selected text or entire notes, adjust the pace and follow the spoken words. No accounts, API keys or cloud services.",
   "author": "WOOD OFFICE",
   "authorUrl": "https://woodoffice.co",
   "isDesktopOnly": true

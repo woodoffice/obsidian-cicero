@@ -50,6 +50,8 @@ assert.equal(syntax.status, 0, syntax.stderr);
 assert.match(await read('LICENSE'), /MIT License/);
 const readme = await read('README.md');
 assert.match(readme, /^# Cicero\n/);
+assert.match(readme, /\(images\/cicero\.png\)/);
+assert.deepEqual((await readFile(path('images/cicero.png'))).subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
 
 for (const name of ['main.js', 'manifest.json', 'styles.css']) {
   const bytes = await readFile(path(name));

@@ -252,9 +252,9 @@ export default class CiceroPlugin extends Plugin implements CiceroSettingsHost {
 
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', leaf => {
+        // Only another note stops reading; focusing a sidebar or settings pane does not.
         const view = leaf?.view;
-        const filePath = view instanceof MarkdownView ? view.file?.path ?? null : null;
-        this.stopIfNoteChanged(filePath);
+        if (view instanceof MarkdownView) this.stopIfNoteChanged(view.file?.path ?? null);
         this.syncHeaderActions();
       }),
     );
